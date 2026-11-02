@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "mo-harness"
 version = "0.1.0"
-description = "MO-Harness behavior-preserving AgentForge Harness reimplementation"
+description = "AI agent runtime and local workbench with tool calling, subagents, MCP extensions, and terminal/web interfaces"
 requires-python = ">=3.12"
 license = "MIT"
 dependencies = [
