@@ -1,0 +1,160 @@
+..........FFFFFFFFFFFFFFFFFFFF.............                              [100%]
+================================== FAILURES ===================================
+____ test_project_junction_name_is_not_lost[relative-Read-file_path-True] _____
+tests\v2\test_windows_project_alias.py:120: in test_project_junction_name_is_not_lost
+    assert result.verdict == "deny" and "secret-files" in result.reason
+E   AssertionError: assert ('allow' == 'deny'
+E     
+E     - deny
+E     + allow)
+_______ test_project_junction_name_is_not_lost[relative-Glob-path-True] _______
+tests\v2\test_windows_project_alias.py:120: in test_project_junction_name_is_not_lost
+    assert result.verdict == "deny" and "secret-files" in result.reason
+E   AssertionError: assert ('allow' == 'deny'
+E     
+E     - deny
+E     + allow)
+_______ test_project_junction_name_is_not_lost[relative-Grep-path-True] _______
+tests\v2\test_windows_project_alias.py:120: in test_project_junction_name_is_not_lost
+    assert result.verdict == "deny" and "secret-files" in result.reason
+E   AssertionError: assert ('allow' == 'deny'
+E     
+E     - deny
+E     + allow)
+___ test_project_junction_name_is_not_lost[relative-Write-file_path-False] ____
+tests\v2\test_windows_project_alias.py:120: in test_project_junction_name_is_not_lost
+    assert result.verdict == "deny" and "secret-files" in result.reason
+E   AssertionError: assert ('allow' == 'deny'
+E     
+E     - deny
+E     + allow)
+____ test_project_junction_name_is_not_lost[relative-Edit-file_path-False] ____
+tests\v2\test_windows_project_alias.py:120: in test_project_junction_name_is_not_lost
+    assert result.verdict == "deny" and "secret-files" in result.reason
+E   AssertionError: assert ('allow' == 'deny'
+E     
+E     - deny
+E     + allow)
+____ test_project_junction_name_is_not_lost[canonical-Read-file_path-True] ____
+tests\v2\test_windows_project_alias.py:120: in test_project_junction_name_is_not_lost
+    assert result.verdict == "deny" and "secret-files" in result.reason
+E   AssertionError: assert ('allow' == 'deny'
+E     
+E     - deny
+E     + allow)
+______ test_project_junction_name_is_not_lost[canonical-Glob-path-True] _______
+tests\v2\test_windows_project_alias.py:120: in test_project_junction_name_is_not_lost
+    assert result.verdict == "deny" and "secret-files" in result.reason
+E   AssertionError: assert ('allow' == 'deny'
+E     
+E     - deny
+E     + allow)
+______ test_project_junction_name_is_not_lost[canonical-Grep-path-True] _______
+tests\v2\test_windows_project_alias.py:120: in test_project_junction_name_is_not_lost
+    assert result.verdict == "deny" and "secret-files" in result.reason
+E   AssertionError: assert ('allow' == 'deny'
+E     
+E     - deny
+E     + allow)
+___ test_project_junction_name_is_not_lost[canonical-Write-file_path-False] ___
+tests\v2\test_windows_project_alias.py:120: in test_project_junction_name_is_not_lost
+    assert result.verdict == "deny" and "secret-files" in result.reason
+E   AssertionError: assert ('allow' == 'deny'
+E     
+E     - deny
+E     + allow)
+___ test_project_junction_name_is_not_lost[canonical-Edit-file_path-False] ____
+tests\v2\test_windows_project_alias.py:120: in test_project_junction_name_is_not_lost
+    assert result.verdict == "deny" and "secret-files" in result.reason
+E   AssertionError: assert ('allow' == 'deny'
+E     
+E     - deny
+E     + allow)
+______________ test_edit_rule_keeps_project_junction_name[Write] ______________
+tests\v2\test_windows_project_alias.py:129: in test_edit_rule_keeps_project_junction_name
+    assert result.verdict == "deny" and "curated-inbox" in result.reason
+E   AssertionError: assert ('allow' == 'deny'
+E     
+E     - deny
+E     + allow)
+______________ test_edit_rule_keeps_project_junction_name[Edit] _______________
+tests\v2\test_windows_project_alias.py:129: in test_edit_rule_keeps_project_junction_name
+    assert result.verdict == "deny" and "curated-inbox" in result.reason
+E   AssertionError: assert ('allow' == 'deny'
+E     
+E     - deny
+E     + allow)
+_ test_session_preserves_project_alias_before_permission_check[Read-inputs0] __
+tests\v2\test_windows_project_alias.py:142: in test_session_preserves_project_alias_before_permission_check
+    assert result.is_error and "secret-files" in result.content
+E   AssertionError: assert (False)
+E    +  where False = ToolResult(content='     1\tJUNCTION_MARKER', is_error=False).is_error
+_ test_session_preserves_project_alias_before_permission_check[Glob-inputs1] __
+tests\v2\test_windows_project_alias.py:142: in test_session_preserves_project_alias_before_permission_check
+    assert result.is_error and "secret-files" in result.content
+E   AssertionError: assert (False)
+E    +  where False = ToolResult(content='D:\\My\\MO-Harness\\.local\\test-tmp\\v201-win-paths-before-20261101-r1\\tmp\\test_session_preserves_project1\\storage\\sample.txt', is_error=False).is_error
+_ test_session_preserves_project_alias_before_permission_check[Grep-inputs2] __
+tests\v2\test_windows_project_alias.py:142: in test_session_preserves_project_alias_before_permission_check
+    assert result.is_error and "secret-files" in result.content
+E   AssertionError: assert (False)
+E    +  where False = ToolResult(content='D:\\My\\MO-Harness\\.local\\test-tmp\\v201-win-paths-before-20261101-r1\\tmp\\test_session_preserves_project2\\storage\\sample.txt:1:JUNCTION_MARKER', is_error=False).is_error
+______________ test_search_candidates_retain_project_alias[Glob] ______________
+tests\v2\test_windows_project_alias.py:162: in test_search_candidates_retain_project_alias
+    assert "private.txt" not in result.content and "JUNCTION_PRIVATE" not in result.content
+E   AssertionError: assert ('private.txt' not in 'D:\\My\\MO-...\private.txt'
+E     
+E     'private.txt' is contained here:
+E       _0\storage\private.txt)
+______________ test_search_candidates_retain_project_alias[Grep] ______________
+tests\v2\test_windows_project_alias.py:162: in test_search_candidates_retain_project_alias
+    assert "private.txt" not in result.content and "JUNCTION_PRIVATE" not in result.content
+E   AssertionError: assert ('private.txt' not in 'D:\\My\\MO-...CTION_PUBLIC'
+E     
+E     'private.txt' is contained here:
+E       1\storage\private.txt:1:JUNCTION_PRIVATE
+E     ?           +++++++++++
+E       D:\My\MO-Harness\.local\test-tmp\v201-win-paths-before-20261101-r1\tmp\test_search_candidates_retain_1\storage\public.txt:1:JUNCTION_PUBLIC)
+_________________ test_child_session_inherits_selected_alias __________________
+tests\v2\test_windows_project_alias.py:179: in test_child_session_inherits_selected_alias
+    assert observed[0].verdict == "deny" and "secret-files" in observed[0].reason
+E   AssertionError: assert ('allow' == 'deny'
+E     
+E     - deny
+E     + allow)
+_____________ test_web_new_tab_preserves_selected_alias[explicit] _____________
+tests\v2\test_windows_project_alias.py:194: in test_web_new_tab_preserves_selected_alias
+    assert result.verdict == "deny" and "secret-files" in result.reason
+E   AssertionError: assert ('allow' == 'deny'
+E     
+E     - deny
+E     + allow)
+____________ test_web_new_tab_preserves_selected_alias[inherited] _____________
+tests\v2\test_windows_project_alias.py:194: in test_web_new_tab_preserves_selected_alias
+    assert result.verdict == "deny" and "secret-files" in result.reason
+E   AssertionError: assert ('allow' == 'deny'
+E     
+E     - deny
+E     + allow)
+=========================== short test summary info ===========================
+FAILED tests/v2/test_windows_project_alias.py::test_project_junction_name_is_not_lost[relative-Read-file_path-True]
+FAILED tests/v2/test_windows_project_alias.py::test_project_junction_name_is_not_lost[relative-Glob-path-True]
+FAILED tests/v2/test_windows_project_alias.py::test_project_junction_name_is_not_lost[relative-Grep-path-True]
+FAILED tests/v2/test_windows_project_alias.py::test_project_junction_name_is_not_lost[relative-Write-file_path-False]
+FAILED tests/v2/test_windows_project_alias.py::test_project_junction_name_is_not_lost[relative-Edit-file_path-False]
+FAILED tests/v2/test_windows_project_alias.py::test_project_junction_name_is_not_lost[canonical-Read-file_path-True]
+FAILED tests/v2/test_windows_project_alias.py::test_project_junction_name_is_not_lost[canonical-Glob-path-True]
+FAILED tests/v2/test_windows_project_alias.py::test_project_junction_name_is_not_lost[canonical-Grep-path-True]
+FAILED tests/v2/test_windows_project_alias.py::test_project_junction_name_is_not_lost[canonical-Write-file_path-False]
+FAILED tests/v2/test_windows_project_alias.py::test_project_junction_name_is_not_lost[canonical-Edit-file_path-False]
+FAILED tests/v2/test_windows_project_alias.py::test_edit_rule_keeps_project_junction_name[Write]
+FAILED tests/v2/test_windows_project_alias.py::test_edit_rule_keeps_project_junction_name[Edit]
+FAILED tests/v2/test_windows_project_alias.py::test_session_preserves_project_alias_before_permission_check[Read-inputs0]
+FAILED tests/v2/test_windows_project_alias.py::test_session_preserves_project_alias_before_permission_check[Glob-inputs1]
+FAILED tests/v2/test_windows_project_alias.py::test_session_preserves_project_alias_before_permission_check[Grep-inputs2]
+FAILED tests/v2/test_windows_project_alias.py::test_search_candidates_retain_project_alias[Glob]
+FAILED tests/v2/test_windows_project_alias.py::test_search_candidates_retain_project_alias[Grep]
+FAILED tests/v2/test_windows_project_alias.py::test_child_session_inherits_selected_alias
+FAILED tests/v2/test_windows_project_alias.py::test_web_new_tab_preserves_selected_alias[explicit]
+FAILED tests/v2/test_windows_project_alias.py::test_web_new_tab_preserves_selected_alias[inherited]
+20 failed, 23 passed in 1.18s

@@ -1,0 +1,441 @@
+{
+  "schema_version": 1,
+  "status": "inventory_only_snapshot_pending",
+  "observed_date": "2026-10-30",
+  "project_root": "D:/My/MO-Harness",
+  "git_status": "not_initialized",
+  "baseline_kind": "MO V1 source plus ADR-0008 web presentation",
+  "upstream_manifest": "docs/baseline/manifest.json",
+  "snapshot_root": null,
+  "exclusions": [
+    "tests/v2",
+    "docs",
+    ".agents",
+    ".claude",
+    ".idea",
+    ".local",
+    ".venv",
+    "__pycache__",
+    "*.egg-info",
+    "caches",
+    "user runtime files",
+    "unlisted root files"
+  ],
+  "files": [
+    {
+      "path": ".gitignore",
+      "bytes": 179,
+      "sha256": "b3c951f4c612a156db7a837af3cc0335ca9da7b53ee428c6a2229458887c0aee"
+    },
+    {
+      "path": "config/dashscope/models.toml",
+      "bytes": 1655,
+      "sha256": "b723fc31887c35d5d3bc8db1ec8c2388b88a638b1e1ef6054ac9f4edddd50e9e"
+    },
+    {
+      "path": "config/dashscope/settings.toml",
+      "bytes": 986,
+      "sha256": "46cd926bc3550d7c1e1b75138991dd894ecaea6bbbaf74affbe1caca416fb180"
+    },
+    {
+      "path": "evals/cases.toml",
+      "bytes": 51041,
+      "sha256": "7cc59ecfb8371bab8303e83feeef8f8b2f9c41fbefafe927a10be8e3badd7b79"
+    },
+    {
+      "path": "LOCAL_START.md",
+      "bytes": 4035,
+      "sha256": "543b9dcf072726a747c61cc193c7822c9d582209d3f453c54d678e596e3e2976"
+    },
+    {
+      "path": "models.toml",
+      "bytes": 1525,
+      "sha256": "a7d7cc0b26497bf2fa67ede94977d7e7eb8b141d47f5998a3f20cd9a737ff673"
+    },
+    {
+      "path": "pyproject.toml",
+      "bytes": 1508,
+      "sha256": "2f051d59e4d63f27bd1a4c968d4f2826233743d5b2367da9ea90bbbc618c3aaa"
+    },
+    {
+      "path": "README.md",
+      "bytes": 8624,
+      "sha256": "e2e2347147ab8b36b9a2ec314835c120496745893cc9bd15cad0ae7d0e949d60"
+    },
+    {
+      "path": "src/mo_harness/__init__.py",
+      "bytes": 101,
+      "sha256": "00dce51ec151b79a4be640a63bbc5d33ca7547e6f7ac71bd39688fd503931451"
+    },
+    {
+      "path": "src/mo_harness/config.py",
+      "bytes": 7388,
+      "sha256": "0cee64653cf6259fbe17680d500858fb1d52e6fe6a8e85ef0f8e0d352a6b5fec"
+    },
+    {
+      "path": "src/mo_harness/context/__init__.py",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "src/mo_harness/context/context.py",
+      "bytes": 7176,
+      "sha256": "8b8e3bf62923e4e3d55a31c2daed8640737673cd034941d6beb27ab8df333822"
+    },
+    {
+      "path": "src/mo_harness/context/observation_pack.py",
+      "bytes": 3785,
+      "sha256": "d4437a65fc5774122c5b2ff851c0cfc403d0a73bf91cecee7ed4dc45e6b4b4ee"
+    },
+    {
+      "path": "src/mo_harness/core/__init__.py",
+      "bytes": 59,
+      "sha256": "6c9863d8e4732a968944ec615c5fb9d58cf006df0982312513c3b30334e5a19f"
+    },
+    {
+      "path": "src/mo_harness/core/events.py",
+      "bytes": 3284,
+      "sha256": "91869d7db3796596183d96f831868ea0d288ba7bd9dd400946713427fca27baf"
+    },
+    {
+      "path": "src/mo_harness/core/messages.py",
+      "bytes": 5940,
+      "sha256": "8be607e85996b48bddf4e0d3a4bbdf857b1b73c0f8f2196f208fa6e441a3776a"
+    },
+    {
+      "path": "src/mo_harness/core/streaming.py",
+      "bytes": 5261,
+      "sha256": "e08f4a21eb7bd76ecbce700962d74675e92001c7fbc30d055a6e720177a85eee"
+    },
+    {
+      "path": "src/mo_harness/evaluation/__init__.py",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "src/mo_harness/evaluation/reason_eval.py",
+      "bytes": 33185,
+      "sha256": "3f0cb94150ffc4966719a85fbaa779cfedb3ec83048dc78ae0077a29216808c0"
+    },
+    {
+      "path": "src/mo_harness/extensions/__init__.py",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "src/mo_harness/extensions/agents.py",
+      "bytes": 5886,
+      "sha256": "8110e6ef6c922816da6f87a2ba97e205654feef19c07b29cba9bd37bc7f221b7"
+    },
+    {
+      "path": "src/mo_harness/extensions/builtin_agents/critic.md",
+      "bytes": 4137,
+      "sha256": "6f8c95a8495aee2e6bd7834a059fe8e7ec13e01ec238a8c93fa632fff1702cca"
+    },
+    {
+      "path": "src/mo_harness/extensions/jev.py",
+      "bytes": 25271,
+      "sha256": "18d0839debffcf5058f170ab9bebeb06002331e782e5dde01ff49e9c62dc1bf5"
+    },
+    {
+      "path": "src/mo_harness/extensions/mcp_client.py",
+      "bytes": 28520,
+      "sha256": "702be4da19585891d648b8ea701e154619c05253bc7e97927ca45bac92c96c69"
+    },
+    {
+      "path": "src/mo_harness/extensions/playbooks/reason-audit/SKILL.md",
+      "bytes": 4872,
+      "sha256": "ca7a09efbc42658e3bb23a37763fabc5aa81b6b8f272133dd6cc695e60c86d4e"
+    },
+    {
+      "path": "src/mo_harness/extensions/playbooks/reason-challenge/SKILL.md",
+      "bytes": 3960,
+      "sha256": "4adae09442394236e559aa46ba3ead9057ac205959091adae8e1ed547f74fcfb"
+    },
+    {
+      "path": "src/mo_harness/extensions/playbooks/reason-debug/SKILL.md",
+      "bytes": 4290,
+      "sha256": "3684ecd11dfa58f5819378cd3093f8408927348286ef2032bb7da86309bc6ab4"
+    },
+    {
+      "path": "src/mo_harness/extensions/playbooks/reason-predelivery/SKILL.md",
+      "bytes": 4337,
+      "sha256": "64f9fef9cebc030f1a512e83145904a97716de08a1ac81c0db7690b31320b996"
+    },
+    {
+      "path": "src/mo_harness/extensions/skills.py",
+      "bytes": 8605,
+      "sha256": "8b7f27309ddb0807418be585645c25da1ddd18477bc890e3641e948444c0c6bf"
+    },
+    {
+      "path": "src/mo_harness/interfaces/__init__.py",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "src/mo_harness/interfaces/cli.py",
+      "bytes": 10209,
+      "sha256": "07b33a124be5d1ca35b7088892b803d114ee8a392b56b9520d2b00292bed5be3"
+    },
+    {
+      "path": "src/mo_harness/interfaces/preview.py",
+      "bytes": 5882,
+      "sha256": "507fdd8e78121758cdbd41a98f7eaaee3190b0653de0d7cc082c5bc25a1532d0"
+    },
+    {
+      "path": "src/mo_harness/interfaces/repl/__init__.py",
+      "bytes": 24,
+      "sha256": "c8fbfd0f38d06139a52fbd943842abef4442cf8589e6c3a8c928db3c9f2f57e4"
+    },
+    {
+      "path": "src/mo_harness/interfaces/repl/terminal.py",
+      "bytes": 20881,
+      "sha256": "71087013f842426c27e17399694a65b9cec77d59720c6b6923ab9d630faaf01d"
+    },
+    {
+      "path": "src/mo_harness/interfaces/ui_text.py",
+      "bytes": 789,
+      "sha256": "a09a9601dfd8e5f956f6b45cc05ee46de0278b7fa2ac288cf1a1de835e216983"
+    },
+    {
+      "path": "src/mo_harness/interfaces/web/__init__.py",
+      "bytes": 30,
+      "sha256": "4fed063bec4dd0f4e66673184a9e40500c997e3010ca5fe66e624fd4188891a1"
+    },
+    {
+      "path": "src/mo_harness/interfaces/web/server.py",
+      "bytes": 33130,
+      "sha256": "0bff1dc458aee7e44a90791b9da9a86dc3eda6a6eb7131a616258e12b4fa9538"
+    },
+    {
+      "path": "src/mo_harness/interfaces/web/static/__init__.py",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "src/mo_harness/interfaces/web/static/index.html",
+      "bytes": 108168,
+      "sha256": "1764dc68bd8b11498cc4a7a0a74bc5afba1a8c97aff867971ba547de87f80677"
+    },
+    {
+      "path": "src/mo_harness/interfaces/web/vendor.py",
+      "bytes": 8910,
+      "sha256": "a0ca08386c303fd703b417afa84be135abc57fcb67c6bc5f93676d62aa26c9ed"
+    },
+    {
+      "path": "src/mo_harness/providers/__init__.py",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "src/mo_harness/providers/client.py",
+      "bytes": 5720,
+      "sha256": "e4a22d3208de34f2bff9b1d3d3d0b195bad6c57a8269470685ae3e5dc8f4fdc2"
+    },
+    {
+      "path": "src/mo_harness/runtime/__init__.py",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "src/mo_harness/runtime/loop.py",
+      "bytes": 48013,
+      "sha256": "2f94b064583bccd3aa8cdb1429eb30f4c501d6e7c10f62d7179f7064475746f7"
+    },
+    {
+      "path": "src/mo_harness/security/__init__.py",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "src/mo_harness/security/hooks.py",
+      "bytes": 13437,
+      "sha256": "dad487264ac8e7c858c3d1b0bfc717eede06d5242109a43f76297df5a1613000"
+    },
+    {
+      "path": "src/mo_harness/security/permissions.py",
+      "bytes": 13421,
+      "sha256": "e219cb57e7937a2cf27b930275d230e6537bfef159e926e945cd90300b7ba069"
+    },
+    {
+      "path": "src/mo_harness/security/sandbox.py",
+      "bytes": 7233,
+      "sha256": "b7700b9975ece4303ac85a0b5d6f0c46082d3d653a61adc1ecc8d2677bcf53d9"
+    },
+    {
+      "path": "src/mo_harness/storage/__init__.py",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "src/mo_harness/storage/transcript.py",
+      "bytes": 10866,
+      "sha256": "607f83e9c8d362f2b13569e8d07348657b981b3a117f8ab6c69d01e91fdf8a4e"
+    },
+    {
+      "path": "src/mo_harness/tools/__init__.py",
+      "bytes": 1390,
+      "sha256": "b41c643adc0409557fb597e1382cdc1ef06e26b9d4e44c6f8c9bd48de756fd53"
+    },
+    {
+      "path": "src/mo_harness/tools/base.py",
+      "bytes": 4835,
+      "sha256": "bef12485e208f00ef6cdb8fdecac49d498fccdfab138ae2575793c0bdf3919f6"
+    },
+    {
+      "path": "src/mo_harness/tools/files.py",
+      "bytes": 12653,
+      "sha256": "49f533db7dddbaed05f22ffbb4c67efc94de9d5517b74997bd52207791bd5228"
+    },
+    {
+      "path": "src/mo_harness/tools/judge.py",
+      "bytes": 4209,
+      "sha256": "58c3a4d0677c46899650b5f5f5bed5ea0ec597165172b3a863f2fc40cc261898"
+    },
+    {
+      "path": "src/mo_harness/tools/plan.py",
+      "bytes": 1886,
+      "sha256": "4afd6a58ab5d93600e166d3b7133805903a2e4701bb6b4213b5715530bfbc731"
+    },
+    {
+      "path": "src/mo_harness/tools/search.py",
+      "bytes": 4613,
+      "sha256": "e156d93ce57493f95919fd1018647b5e364ec56742a00e7ce2f143533782d7e8"
+    },
+    {
+      "path": "src/mo_harness/tools/shell.py",
+      "bytes": 2609,
+      "sha256": "ec8a56aeacbea781bacf1d5db7165151ab126ae93c8ebb127ac87310737e1505"
+    },
+    {
+      "path": "src/mo_harness/tools/todo.py",
+      "bytes": 2588,
+      "sha256": "94cf49db528e530e8053338b8c18bcd4f6820ca831907a747830a5e970e85987"
+    },
+    {
+      "path": "src/mo_harness/tools/web.py",
+      "bytes": 15842,
+      "sha256": "36f4621da6d93a4f5103dad995989aa9e4d6551e9010fbb8486d6618adf5efe1"
+    },
+    {
+      "path": "start.cmd",
+      "bytes": 360,
+      "sha256": "1bc26a133aac92478e5793265e1bcea922e975207fb39be682d461b4a73e9a4d"
+    },
+    {
+      "path": "start.ps1",
+      "bytes": 6261,
+      "sha256": "cb40dd80c13c3197345593a602f567bb2507bae674f97c80b01758d064b0160e"
+    },
+    {
+      "path": "tests/__init__.py",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "tests/unit/__init__.py",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "tests/unit/test_config.py",
+      "bytes": 5992,
+      "sha256": "552d46a079ffe8d8b5dd58f646a0f35f7ebe13a052db4fa1e3a2bcfdbf81a0e9"
+    },
+    {
+      "path": "tests/unit/test_context.py",
+      "bytes": 9781,
+      "sha256": "1567f548c7a95cd3da239de2b7ba68a490064a7bedbdbaeb318c6c9e3b8f7bfc"
+    },
+    {
+      "path": "tests/unit/test_events.py",
+      "bytes": 1986,
+      "sha256": "4fd9fc3ef0ac57c8d35d67041e3c7cb13fda4d733aa03d60fd8fd44bd0bbc3ae"
+    },
+    {
+      "path": "tests/unit/test_hooks.py",
+      "bytes": 21310,
+      "sha256": "f7469514e78d3f844ccbcd208ff7d816e5b3206c1f31e1accd38fb9710481b31"
+    },
+    {
+      "path": "tests/unit/test_jev.py",
+      "bytes": 23936,
+      "sha256": "9322753ba8b945c9706a3b34f1c89c4ef8f3cdcc740ec594c50eb17c64de4457"
+    },
+    {
+      "path": "tests/unit/test_messages.py",
+      "bytes": 5133,
+      "sha256": "85f9096a7c066fbaf5bd9f0f882999f01a691d8e8bd8f2c48b7d46291670a36e"
+    },
+    {
+      "path": "tests/unit/test_observation_pack.py",
+      "bytes": 3434,
+      "sha256": "7ba8c3ffa9bf9182eb8f0485b3a0c52944c622db2a56ab9b3f750f8996a3e0cb"
+    },
+    {
+      "path": "tests/unit/test_package.py",
+      "bytes": 577,
+      "sha256": "1672515640dd3b4ece66d328f85e617d70a7060afd8187e22df4358349f3f090"
+    },
+    {
+      "path": "tests/unit/test_permissions.py",
+      "bytes": 20378,
+      "sha256": "f69e2121ae7ae5e6a5cf41469c23df40c9d95cafe637c5a1e3004c549579105b"
+    },
+    {
+      "path": "tests/unit/test_providers.py",
+      "bytes": 10227,
+      "sha256": "f8c79c610fd93ce992b455fd22d2c3e3bdefc60c15e353dea0b404bf7aa2f500"
+    },
+    {
+      "path": "tests/unit/test_sandbox.py",
+      "bytes": 17639,
+      "sha256": "7803e216645bb65fc8ab6f6e5258b7cbad420731d7b37f1dbec459bba10d61ed"
+    },
+    {
+      "path": "tests/unit/test_streaming.py",
+      "bytes": 4567,
+      "sha256": "8cec4894240f085401f1d4c442477b6138e7b63db56b5d0dfb7928c097f9876b"
+    },
+    {
+      "path": "tests/unit/test_tools_base.py",
+      "bytes": 5601,
+      "sha256": "9564d722f6116ce63147cee3ed9d5e24be9fb45081cf2f942ac02c201838391f"
+    },
+    {
+      "path": "tests/unit/test_tools_files.py",
+      "bytes": 15161,
+      "sha256": "5f13473f362299144c00d088b326cad6c03eb795abf66b31509dfe7f50623bd6"
+    },
+    {
+      "path": "tests/unit/test_tools_judge.py",
+      "bytes": 9681,
+      "sha256": "3e93b2ce784dba652eea674671d7485ae15e5349d41bf9e1088685d826766ffc"
+    },
+    {
+      "path": "tests/unit/test_tools_plan.py",
+      "bytes": 6526,
+      "sha256": "91ba9eea2ff0f661f76b06f8bbb9921d2389d0f6b4f42c0057d713d89c9d9dcd"
+    },
+    {
+      "path": "tests/unit/test_tools_shell.py",
+      "bytes": 7008,
+      "sha256": "2e16b925c599d6be7d248d1cb82c6dfb31ab28c676ea87bebc2b03f917168903"
+    },
+    {
+      "path": "tests/unit/test_tools_todo.py",
+      "bytes": 6315,
+      "sha256": "e9f37daf3e6654e75e00280b78aaf8e6512fb27508469866b39483bd17ce1f15"
+    },
+    {
+      "path": "tests/unit/test_tools_web.py",
+      "bytes": 17734,
+      "sha256": "6e00df52481245a887962f812d2bce72e8c983c260f11fe14453acbb6ed71f94"
+    },
+    {
+      "path": "tests/unit/test_transcript.py",
+      "bytes": 11128,
+      "sha256": "3379841ae6af37782c4ef12e782f8b66d5d27ee90b329d370a41fd02eb4d7d85"
+    }
+  ]
+}

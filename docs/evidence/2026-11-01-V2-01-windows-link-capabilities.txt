@@ -1,0 +1,2 @@
+{"kind": "junction", "created": true, "is_junction": true, "is_symlink": false}
+{"kind": "symlink", "created": false, "error": "OSError", "winerror": 1314, "message": "[WinError 1314] 客户端没有所需的特权。: 'D:\\\\My\\\\MO-Harness\\\\.local\\\\test-tmp\\\\v201-win-links-probe-20261101-r1\\\\target' -> 'D:\\\\My\\\\MO-Harness\\\\.local\\\\test-tmp\\\\v201-win-links-probe-20261101-r1\\\\symlink'"}

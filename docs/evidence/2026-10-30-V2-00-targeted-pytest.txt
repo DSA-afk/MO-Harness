@@ -1,0 +1,88 @@
+.FF..FFF                                                                 [100%]
+================================== FAILURES ===================================
+_______ test_invalid_final_input_is_rejected_before_execution[missing] ________
+tests\v2\test_final_tool_input.py:90: in test_invalid_final_input_is_rejected_before_execution
+    assert tool_boundary[1].calls == []
+E   assert [{}] == []
+E     
+E     Left contains one more item: {}
+E     Use -v to get more diff
+______ test_invalid_final_input_is_rejected_before_execution[wrong-type] ______
+tests\v2\test_final_tool_input.py:90: in test_invalid_final_input_is_rejected_before_execution
+    assert tool_boundary[1].calls == []
+E   AssertionError: assert [{'command': 42}] == []
+E     
+E     Left contains one more item: {'command': 42}
+E     Use -v to get more diff
+______ test_reading_outside_the_project_asks_and_secret_files_are_denied ______
+tests\unit\test_permissions.py:157: in test_reading_outside_the_project_asks_and_secret_files_are_denied
+    assert q.decide("Read", {"file_path": secret}, True).verdict == "deny", secret
+E   AssertionError: ~/.ssh/id_rsa
+E   assert 'ask' == 'deny'
+E     
+E     - deny
+E     + ask
+_ test_native_windows_timeout_should_return_failure_instead_of_cleanup_attribute_error _
+src\mo_harness\security\hooks.py:228: in _run_one
+    stdout, stderr = await asyncio.wait_for(
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\tasks.py:520: in wait_for
+    return await fut
+           ^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\unittest\mock.py:2291: in _execute_mock_call
+    raise effect
+E   TimeoutError
+
+During handling of the above exception, another exception occurred:
+tests\unit\test_hooks.py:379: in test_native_windows_timeout_should_return_failure_instead_of_cleanup_attribute_error
+    result = asyncio.run(engine(tmp_path)._run_one(registration(), {}))
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:195: in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:118: in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\base_events.py:691: in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+src\mo_harness\security\hooks.py:234: in _run_one
+    _kill(process)
+src\mo_harness\security\hooks.py:258: in _kill
+    os.killpg(process.pid, signal.SIGKILL)
+    ^^^^^^^^^
+E   AttributeError: module 'os' has no attribute 'killpg'. Did you mean: 'kill'?
+__ test_native_windows_cancel_should_propagate_cancelled_error_after_cleanup __
+src\mo_harness\security\hooks.py:228: in _run_one
+    stdout, stderr = await asyncio.wait_for(
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\tasks.py:520: in wait_for
+    return await fut
+           ^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\unittest\mock.py:2291: in _execute_mock_call
+    raise effect
+E   asyncio.exceptions.CancelledError
+
+During handling of the above exception, another exception occurred:
+tests\unit\test_hooks.py:388: in test_native_windows_cancel_should_propagate_cancelled_error_after_cleanup
+    asyncio.run(engine(tmp_path)._run_one(registration(), {}))
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:195: in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:118: in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\base_events.py:691: in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+src\mo_harness\security\hooks.py:243: in _run_one
+    _kill(process)
+src\mo_harness\security\hooks.py:258: in _kill
+    os.killpg(process.pid, signal.SIGKILL)
+    ^^^^^^^^^
+E   AttributeError: module 'os' has no attribute 'killpg'. Did you mean: 'kill'?
+=========================== short test summary info ===========================
+FAILED tests/v2/test_final_tool_input.py::test_invalid_final_input_is_rejected_before_execution[missing]
+FAILED tests/v2/test_final_tool_input.py::test_invalid_final_input_is_rejected_before_execution[wrong-type]
+FAILED tests/unit/test_permissions.py::test_reading_outside_the_project_asks_and_secret_files_are_denied
+FAILED tests/unit/test_hooks.py::test_native_windows_timeout_should_return_failure_instead_of_cleanup_attribute_error
+FAILED tests/unit/test_hooks.py::test_native_windows_cancel_should_propagate_cancelled_error_after_cleanup
+5 failed, 3 passed in 0.62s

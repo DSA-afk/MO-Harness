@@ -1,0 +1,65 @@
+FFFFF..FFF                                                               [100%]
+================================== FAILURES ===================================
+_ test_recursive_search_excludes_restricted_files_before_reading[builtin-Glob] _
+tests\v2\test_search_candidate_policy.py:96: in test_recursive_search_excludes_restricted_files_before_reading
+    assert "private.txt" not in result.content
+E   AssertionError: assert 'private.txt' not in 'D:\\My\\MO-...\\public.txt'
+E     
+E     'private.txt' is contained here:
+E       ject\.ssh\private.txt
+E       D:\My\MO-Harness\.local\test-tmp\v201-search-candidates-before-20261031-r1\tmp\test_recursive_search_excludes0\project\public.txt
+_ test_recursive_search_excludes_restricted_files_before_reading[builtin-Grep] _
+tests\v2\test_search_candidate_policy.py:93: in test_recursive_search_excludes_restricted_files_before_reading
+    assert opened == []
+E   AssertionError: assert [WindowsPath(...private.txt')] == []
+E     
+E     Left contains 2 more items, first extra item: WindowsPath('D:/My/MO-Harness/.local/test-tmp/v201-search-candidates-before-20261031-r1/tmp/test_recursive_search_excludes1/project/.ssh/private.txt')
+E     Use -v to get more diff
+_ test_recursive_search_excludes_restricted_files_before_reading[custom-Glob] _
+tests\v2\test_search_candidate_policy.py:96: in test_recursive_search_excludes_restricted_files_before_reading
+    assert "private.txt" not in result.content
+E   AssertionError: assert 'private.txt' not in 'D:\\My\\MO-...\private.txt'
+E     
+E     'private.txt' is contained here:
+E       restricted\private.txt
+_ test_recursive_search_excludes_restricted_files_before_reading[custom-Grep] _
+tests\v2\test_search_candidate_policy.py:93: in test_recursive_search_excludes_restricted_files_before_reading
+    assert opened == []
+E   AssertionError: assert [WindowsPath(...private.txt')] == []
+E     
+E     Left contains 2 more items, first extra item: WindowsPath('D:/My/MO-Harness/.local/test-tmp/v201-search-candidates-before-20261031-r1/tmp/test_recursive_search_excludes3/project/restricted/private.txt')
+E     Use -v to get more diff
+________________ test_glob_pattern_cannot_escape_selected_root ________________
+tests\v2\test_search_candidate_policy.py:106: in test_glob_pattern_cannot_escape_selected_root
+    assert "escaped.txt" not in result.content
+E   AssertionError: assert 'escaped.txt' not in 'D:\\My\\MO-...\escaped.txt'
+E     
+E     'escaped.txt' is contained here:
+E       ..\outside\escaped.txt
+___________ test_missing_candidate_guard_stops_search[Glob-inputs0] ___________
+tests\v2\test_search_candidate_policy.py:132: in test_missing_candidate_guard_stops_search
+    assert result.is_error
+E   AssertionError: assert False
+E    +  where False = ToolResult(content='D:\\My\\MO-Harness\\.local\\test-tmp\\v201-search-candidates-before-20261031-r1\\tmp\\test_missing_candidate_guard_s0\\public.txt', is_error=False).is_error
+___________ test_missing_candidate_guard_stops_search[Grep-inputs1] ___________
+tests\v2\test_search_candidate_policy.py:132: in test_missing_candidate_guard_stops_search
+    assert result.is_error
+E   AssertionError: assert False
+E    +  where False = ToolResult(content='D:\\My\\MO-Harness\\.local\\test-tmp\\v201-search-candidates-before-20261031-r1\\tmp\\test_missing_candidate_guard_s1\\public.txt', is_error=False).is_error
+_________ test_candidate_guard_failure_does_not_fall_back_to_reading __________
+tests\v2\test_search_candidate_policy.py:155: in test_candidate_guard_failure_does_not_fall_back_to_reading
+    assert opened == []
+E   AssertionError: assert [WindowsPath(...private.txt')] == []
+E     
+E     Left contains 2 more items, first extra item: WindowsPath('D:/My/MO-Harness/.local/test-tmp/v201-search-candidates-before-20261031-r1/tmp/test_candidate_guard_failure_d0/project/private.txt')
+E     Use -v to get more diff
+=========================== short test summary info ===========================
+FAILED tests/v2/test_search_candidate_policy.py::test_recursive_search_excludes_restricted_files_before_reading[builtin-Glob]
+FAILED tests/v2/test_search_candidate_policy.py::test_recursive_search_excludes_restricted_files_before_reading[builtin-Grep]
+FAILED tests/v2/test_search_candidate_policy.py::test_recursive_search_excludes_restricted_files_before_reading[custom-Glob]
+FAILED tests/v2/test_search_candidate_policy.py::test_recursive_search_excludes_restricted_files_before_reading[custom-Grep]
+FAILED tests/v2/test_search_candidate_policy.py::test_glob_pattern_cannot_escape_selected_root
+FAILED tests/v2/test_search_candidate_policy.py::test_missing_candidate_guard_stops_search[Glob-inputs0]
+FAILED tests/v2/test_search_candidate_policy.py::test_missing_candidate_guard_stops_search[Grep-inputs1]
+FAILED tests/v2/test_search_candidate_policy.py::test_candidate_guard_failure_does_not_fall_back_to_reading
+8 failed, 2 passed in 0.49s

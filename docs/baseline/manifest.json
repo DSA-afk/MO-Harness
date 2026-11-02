@@ -1,0 +1,462 @@
+{
+  "schema_version": 1,
+  "baseline_status": "frozen",
+  "source_root": "D:/My/AgentForge-Harness",
+  "target_root": "D:/My/MO-Harness",
+  "source_access": "read_only_reference",
+  "observed_date": "2026-10-18",
+  "observed_git_head": "b0bdc57bf20303a7683f0e8defe71711436b946c",
+  "observed_worktree_dirty": true,
+  "observed_branch_status": "main...origin/main [behind 2]",
+  "note": "V1-00-A/B 已完成：78 个来源文件已保存到独立快照，逐文件字节数和 SHA-256 已由捕获脚本及独立复核确认。环境与原版基线测试仍属于 V1-00-C，尚未记录。",
+  "selection": {
+    "status": "complete",
+    "completed_at": "2026-10-18",
+    "file_list": "source-files.txt",
+    "exclusion_notes": "SELECTION.md",
+    "selected_file_count": 78,
+    "tracked_file_count": 71,
+    "selected_untracked_file_count": 7
+  },
+  "snapshot_root": "D:/My/MO-Harness-baselines/agentforge-harness-b0bdc57-dirty-20261018",
+  "snapshot_content_root": "D:/My/MO-Harness-baselines/agentforge-harness-b0bdc57-dirty-20261018/content",
+  "snapshot_manifest_path": "D:/My/MO-Harness-baselines/agentforge-harness-b0bdc57-dirty-20261018/evidence/snapshot-manifest.json",
+  "snapshot_manifest_bytes": 19948,
+  "snapshot_manifest_sha256": "54eeb49ad9a74474b8cd0d5b7b04286a1a1de9749497474ddf783ac52e5af9cc",
+  "frozen_at": "2026-10-18T10:00:41.9329072+08:00",
+  "environment": {
+    "status": "recorded",
+    "captured_at": "2026-10-18T10:13:01.6833916+08:00",
+    "run_root": "D:/My/MO-Harness-baseline-runs/agentforge-b0bdc57-20261018-windows-py312-r2",
+    "first_attempt_root": "D:/My/MO-Harness-baseline-runs/agentforge-b0bdc57-20261018-windows-py312",
+    "first_attempt_status": "script_logging_error_before_pytest",
+    "operating_system": "Microsoft Windows NT 10.0.22621.0",
+    "architecture": "X64",
+    "powershell_version": "7.6.5",
+    "python_version": "3.12.14",
+    "pip_version": "25.0.1",
+    "dependency_constraints_count": 25,
+    "installed_freeze_line_count": 27,
+    "pytest": {
+      "collected": 219,
+      "passed": 204,
+      "failed": 14,
+      "skipped": 1,
+      "warnings": 1,
+      "collect_exit_code": 0,
+      "exit_code": 1,
+      "duration_seconds": 31.92
+    },
+    "frozen_snapshot_unchanged_after_test": true,
+    "run_workspace_matches_snapshot_after_test": true,
+    "run_summary_path": "D:/My/MO-Harness-baseline-runs/agentforge-b0bdc57-20261018-windows-py312-r2/evidence/run-summary.json",
+    "run_summary_sha256": "c56e3c5c9f784f5b20e0661ab0f70f4ea5b2ded5968b587db25e6db904b5e3dc",
+    "environment_path": "D:/My/MO-Harness-baseline-runs/agentforge-b0bdc57-20261018-windows-py312-r2/evidence/environment.json",
+    "environment_sha256": "f95e385e35ffcfe014faf2cc1885054bfacc997b8bba54a93844fc5408e228cc",
+    "pytest_log_path": "D:/My/MO-Harness-baseline-runs/agentforge-b0bdc57-20261018-windows-py312-r2/evidence/pytest.txt",
+    "pytest_log_sha256": "1667b41060de14897e9764156c0948f1c0c631740860eeada4a0053be121f709",
+    "classification_document": "docs/stages/V1-00-C-基线测试结果.md"
+  },
+  "files": [
+    {
+      "path": ".gitignore",
+      "bytes": 120,
+      "sha256": "abef3de9a52e5f22bf5026f2d698fc4be3ed1ef0fffe5303575ddf3142abe048"
+    },
+    {
+      "path": "LICENSE",
+      "bytes": 1063,
+      "sha256": "11eb81263b57ed77676fd1ffafa4f7c88385c31b953bc3f2f493c853f92cf54b"
+    },
+    {
+      "path": "LOCAL_START.md",
+      "bytes": 2120,
+      "sha256": "1b894d4dba8110098cad53a2bf7957c6a17287273ca3d1feab4fd92e2307d3b2"
+    },
+    {
+      "path": "NOTICE",
+      "bytes": 551,
+      "sha256": "ae91e85d553d7db3c77e5d44635667f25b714136b4897f7d5ea198a28e7be1ad"
+    },
+    {
+      "path": "README.md",
+      "bytes": 1427,
+      "sha256": "b6c925a2e39d11e7edb9fc093b0cd0495fa5626444c7d2b60726f56c36930337"
+    },
+    {
+      "path": "agentforge_harness/__init__.py",
+      "bytes": 109,
+      "sha256": "1b7b79054c346eab0884ad05a36a2cd738db0666f8096ff9ab7f0758690adc91"
+    },
+    {
+      "path": "agentforge_harness/agents.py",
+      "bytes": 4911,
+      "sha256": "8a2d87936c698ad88421d82943c5114056cf8874ab26d31121d471f47f41ee94"
+    },
+    {
+      "path": "agentforge_harness/builtin_agents/critic.md",
+      "bytes": 3769,
+      "sha256": "daf747f963cc6830f1c8d467d15cbcabd8cb6f67dfa885f95392293b0f4a2276"
+    },
+    {
+      "path": "agentforge_harness/cli.py",
+      "bytes": 7678,
+      "sha256": "e4cd69bd86aceb139257140c2fff3e225aedfdc2f8ad54b570f09a84b59d7cf2"
+    },
+    {
+      "path": "agentforge_harness/config.py",
+      "bytes": 7383,
+      "sha256": "0cc07fadd08c73d8c6054d0782c0c37a73b73d21d2d9d82fe0e3a9984065e4b2"
+    },
+    {
+      "path": "agentforge_harness/context.py",
+      "bytes": 7009,
+      "sha256": "c104c93e7926df6018099f44c685515a69dac99e439f254780f0fc326567f560"
+    },
+    {
+      "path": "agentforge_harness/events.py",
+      "bytes": 3278,
+      "sha256": "1e219cab081fd055dc2476de4ebfa2ded6a6c420f808eca36edc4923ee281db0"
+    },
+    {
+      "path": "agentforge_harness/hooks.py",
+      "bytes": 10108,
+      "sha256": "7a52cb13b36f51c260f94932da428a6a0eb2e4c3862b6a4710eb36f593de31d0"
+    },
+    {
+      "path": "agentforge_harness/jev.py",
+      "bytes": 20049,
+      "sha256": "c0de4e09823691931f10f9da2b3839a16e0d40be99b926490cd3eb5d4d5ce378"
+    },
+    {
+      "path": "agentforge_harness/loop.py",
+      "bytes": 35369,
+      "sha256": "cbe2278bae71f5fd26222bc5f064bc3fd3cd3bcc612ac88175f239695d624606"
+    },
+    {
+      "path": "agentforge_harness/mcp_client.py",
+      "bytes": 24105,
+      "sha256": "a2a32b327fccb5b64348a32bdf783db1399d71afde713c527bf7faba650f80db"
+    },
+    {
+      "path": "agentforge_harness/messages.py",
+      "bytes": 5906,
+      "sha256": "85127ac24ee30dd9a277bb41f17320325f500258f976493ff191696ae11dce5e"
+    },
+    {
+      "path": "agentforge_harness/observation_pack.py",
+      "bytes": 3753,
+      "sha256": "666fa2bfc1d17c6abb5a6e4a5b9f662545c782951b8b44a3a516683e3beffd18"
+    },
+    {
+      "path": "agentforge_harness/permissions.py",
+      "bytes": 10506,
+      "sha256": "20e55b93b799c855037245cd9f2392abd03c58900d29fde4dc787d6f5b280d89"
+    },
+    {
+      "path": "agentforge_harness/playbooks/reason-audit/SKILL.md",
+      "bytes": 4405,
+      "sha256": "409d8822cd0f1bf6a3cef450b3dce8ee57edf7885c7c9b525915a86573e1804e"
+    },
+    {
+      "path": "agentforge_harness/playbooks/reason-challenge/SKILL.md",
+      "bytes": 3703,
+      "sha256": "518223b70d8e106979f10ae7ae620f449b1d48fa334ffb6af059f1189c9bbcfe"
+    },
+    {
+      "path": "agentforge_harness/playbooks/reason-debug/SKILL.md",
+      "bytes": 4065,
+      "sha256": "d10d18ea9cba35570877fb26867c5e208faace821be6797a12722cdedf63e993"
+    },
+    {
+      "path": "agentforge_harness/playbooks/reason-predelivery/SKILL.md",
+      "bytes": 3980,
+      "sha256": "e136078d896edf7b443718acfa762b8747fe58f07ebcd816a601e8016fc95c73"
+    },
+    {
+      "path": "agentforge_harness/preview.py",
+      "bytes": 4242,
+      "sha256": "d3f5b90864037dd876e0ddce0d4c8acb542dd5585cd2849172c8f2e4095b6ac4"
+    },
+    {
+      "path": "agentforge_harness/providers.py",
+      "bytes": 5704,
+      "sha256": "f169dd0f126bc4a32a2a8965cecf0f11439838528b069981c6af94113fb5de93"
+    },
+    {
+      "path": "agentforge_harness/reason_eval.py",
+      "bytes": 17034,
+      "sha256": "d3476397376ca5ac7ae0de94b0adaf5ff42e48c5cbc6b83d48585f9eb20008b2"
+    },
+    {
+      "path": "agentforge_harness/repl/__init__.py",
+      "bytes": 24,
+      "sha256": "c8fbfd0f38d06139a52fbd943842abef4442cf8589e6c3a8c928db3c9f2f57e4"
+    },
+    {
+      "path": "agentforge_harness/repl/terminal.py",
+      "bytes": 15928,
+      "sha256": "d179855768fed5eb6fec164ca972adc63ae73141936d50aa190bb8e9a303315e"
+    },
+    {
+      "path": "agentforge_harness/sandbox.py",
+      "bytes": 6062,
+      "sha256": "a042bef7ebdd9a4fd5c08c0367e02d4af279faddb01b79cfa42238b121ec51ce"
+    },
+    {
+      "path": "agentforge_harness/skills.py",
+      "bytes": 6916,
+      "sha256": "a22eb78990c56b41977bc205daeaa4d93418ec5b94f311b09140ee646e066045"
+    },
+    {
+      "path": "agentforge_harness/streaming.py",
+      "bytes": 5241,
+      "sha256": "2759d956b6762acafea8c53444ecd72316d760ff55312a2a742e046acea28287"
+    },
+    {
+      "path": "agentforge_harness/tools/__init__.py",
+      "bytes": 960,
+      "sha256": "2b63adf442a1b46fb1454bf1f666f4658a40286b5c409c1d0e1a0f99dfc01081"
+    },
+    {
+      "path": "agentforge_harness/tools/base.py",
+      "bytes": 3096,
+      "sha256": "a08deea679e96e4179445d516c53b407c354d200da1bf768a5b7078151f7c491"
+    },
+    {
+      "path": "agentforge_harness/tools/files.py",
+      "bytes": 10192,
+      "sha256": "2094300de3b7a7514974643ce93755405bd4e5d0b155b552a54da13a5650996c"
+    },
+    {
+      "path": "agentforge_harness/tools/judge.py",
+      "bytes": 2971,
+      "sha256": "7f30a4ac8446f9efc1b6012575a03efa8e356e13ab2bf0d79b3ea42e75d877fd"
+    },
+    {
+      "path": "agentforge_harness/tools/plan.py",
+      "bytes": 1445,
+      "sha256": "e23e110f1d98e3c08351802a8a5ee5a1f551f42cff5b89c1ad468c9a995b3d32"
+    },
+    {
+      "path": "agentforge_harness/tools/search.py",
+      "bytes": 3083,
+      "sha256": "62809afcdb171128961bb6c524c1d48398ad02e98b6a810434a6a768b913f0e4"
+    },
+    {
+      "path": "agentforge_harness/tools/shell.py",
+      "bytes": 1526,
+      "sha256": "f631453c57267e0fed5eb566fb9ddfb0ed51cf9238689bac03e719906eac484b"
+    },
+    {
+      "path": "agentforge_harness/tools/todo.py",
+      "bytes": 1887,
+      "sha256": "b62b766da56fb9f6f4e3429f0f68b234dbac3c57cade8dadf9be56d95d124a1e"
+    },
+    {
+      "path": "agentforge_harness/tools/web.py",
+      "bytes": 12454,
+      "sha256": "26741e70d7bb948b33be3f52c3af99d7ff802fee8545908ebfa0a41c4c83a0f0"
+    },
+    {
+      "path": "agentforge_harness/transcript.py",
+      "bytes": 6853,
+      "sha256": "641e537f65e406df6ae002340bd2f0a86fb0043e9c276ece39b335148d0baa30"
+    },
+    {
+      "path": "agentforge_harness/ui_text.py",
+      "bytes": 559,
+      "sha256": "730499b12baab65c1d0c6f2bcb92ae34b8bd89f1fb735dd1a0edb9a1b5a7f05c"
+    },
+    {
+      "path": "agentforge_harness/web/__init__.py",
+      "bytes": 30,
+      "sha256": "4fed063bec4dd0f4e66673184a9e40500c997e3010ca5fe66e624fd4188891a1"
+    },
+    {
+      "path": "agentforge_harness/web/server.py",
+      "bytes": 24564,
+      "sha256": "9ed6573fb344fbe75bce1df25715a07f81d9eb09ca2059966b96e91d08b429c5"
+    },
+    {
+      "path": "agentforge_harness/web/static/index.html",
+      "bytes": 81375,
+      "sha256": "3bd42438dca71219bd1c3644a1d80ada5fd00655879f1b5a9d475d404a09f272"
+    },
+    {
+      "path": "agentforge_harness/web/vendor.py",
+      "bytes": 7021,
+      "sha256": "2e7304b111033cf81bd0fb5d2fa6a761362e73b2fe258e497ccd2ea92d4f01a4"
+    },
+    {
+      "path": "config/dashscope/models.toml",
+      "bytes": 510,
+      "sha256": "2322f760b24ffc9aa348e9246b91bbe77c5fce7d51115b9259fcc5563ccb35d7"
+    },
+    {
+      "path": "config/dashscope/settings.toml",
+      "bytes": 170,
+      "sha256": "4829e2030476b52f3d470dc4db7c157cced75973a5a5e9807936ff76f26d135e"
+    },
+    {
+      "path": "evals/cases.toml",
+      "bytes": 44601,
+      "sha256": "0897763a3835c03e69c80cf1b519d68120e0dd3abe60467fababec9aaf939dbf"
+    },
+    {
+      "path": "models.toml",
+      "bytes": 3449,
+      "sha256": "fb3d06afaebc7ba524c99c5460955d80059ff12a68d5482acf39915b211cb754"
+    },
+    {
+      "path": "pyproject.toml",
+      "bytes": 963,
+      "sha256": "270e3a0ce3c7513f1abc6220a97b725b99a71e39397d04880cc0a07f8bc352f6"
+    },
+    {
+      "path": "spike/panel_demo.py",
+      "bytes": 3869,
+      "sha256": "080996b6d5114166732421a717daa5c7d185c5cf1a2c01ac7776497bf6ce1aa1"
+    },
+    {
+      "path": "spike/real_agents_check.py",
+      "bytes": 2236,
+      "sha256": "04a6bcb053f6df7b16392ea8092a3dd6d4701dfff47ae758f6f1a0dfd951abf2"
+    },
+    {
+      "path": "spike/real_hooks_check.py",
+      "bytes": 3845,
+      "sha256": "c0c81e247cae4c312b3ed698fdf99b9670a8bc670bdf0e40fcf78bfbce1b4f95"
+    },
+    {
+      "path": "spike/real_mcp_check.py",
+      "bytes": 4440,
+      "sha256": "c54e17d145ffaf67927b582a67ffda8aa04629c98e50fe177560a810cfe68f98"
+    },
+    {
+      "path": "spike/spike_toolcalls.py",
+      "bytes": 7774,
+      "sha256": "8b18da2d9a5aa1e4e332b9ee2308a309e2147aaf0f668c95d310dc6c5dc5f6ea"
+    },
+    {
+      "path": "start.cmd",
+      "bytes": 117,
+      "sha256": "af24a38e19180caebc2f776e6dff9a00487d47c4e1b43ec0d1905400f978881f"
+    },
+    {
+      "path": "start.ps1",
+      "bytes": 4053,
+      "sha256": "49a538877bc7459544933c7430a13681d99d3798125aa8256884ec69eb5d0c62"
+    },
+    {
+      "path": "tests/conftest.py",
+      "bytes": 3928,
+      "sha256": "ed27ef80efdd5a72763c7b0cc4b8accc777e8b24099e23a02a9c79f98cdde060"
+    },
+    {
+      "path": "tests/fake_mcp_server.py",
+      "bytes": 3086,
+      "sha256": "1d0d7ad71ef69dfa19e1d7b7fcde2b5178ce91ad7162d8e2d31334889519d858"
+    },
+    {
+      "path": "tests/test_agents.py",
+      "bytes": 7512,
+      "sha256": "9b843fc03dcb7f305501e1ed9df8ddbc1b89a7971aac3ac44a03c927d54646b0"
+    },
+    {
+      "path": "tests/test_compact.py",
+      "bytes": 7020,
+      "sha256": "3be4658dc7cb21d3328fa8ba65de09a3f6dd024283c7d71a7b62b8ec4beca096"
+    },
+    {
+      "path": "tests/test_identity.py",
+      "bytes": 801,
+      "sha256": "ec3208df8043a0bfb2142c297c36aac995fc536dadef6d41f39fee99c0a831cb"
+    },
+    {
+      "path": "tests/test_jev.py",
+      "bytes": 8633,
+      "sha256": "819ca7eaa4c4bfb11b8b30fc0a8afb2f083cf24d9fc363c6ddbd006f95b4bd79"
+    },
+    {
+      "path": "tests/test_local_startup.py",
+      "bytes": 1300,
+      "sha256": "6bf0246bb2312b7b860146c96d63e51d0f3a45ee14e6a222a308621cd92ab31c"
+    },
+    {
+      "path": "tests/test_loop.py",
+      "bytes": 21729,
+      "sha256": "3494c39830249691c1cc400a76b113366fdd1da480cd886f6f25cc69a10baa4c"
+    },
+    {
+      "path": "tests/test_mcp.py",
+      "bytes": 9870,
+      "sha256": "39725556b6451b3890c9b292eae378e7d9331811a4774651c253db770f06b0b4"
+    },
+    {
+      "path": "tests/test_observation_pack.py",
+      "bytes": 3951,
+      "sha256": "7be319511a4bb6c0f8840d7d160baebc7373f6692030c318ca1cf662d17990b0"
+    },
+    {
+      "path": "tests/test_panel.py",
+      "bytes": 7351,
+      "sha256": "625d2e0c73d34020371adee92463ccb615d14212826a35fd417f566831ec7bc1"
+    },
+    {
+      "path": "tests/test_preview.py",
+      "bytes": 6337,
+      "sha256": "e1458629b8e3d0c987a8156b8ed1b669c2ab7c1252fa9300a31d3249c1463b54"
+    },
+    {
+      "path": "tests/test_reason_eval.py",
+      "bytes": 8453,
+      "sha256": "72ef96a72605def01776d4d048a4981048a8dac81e3dcbd8a406d9cd1304ccc9"
+    },
+    {
+      "path": "tests/test_safety.py",
+      "bytes": 6727,
+      "sha256": "22251e1b7920a9885045a2aeba454dc7531a61d880b09dd4ee00ed798fb2f3a4"
+    },
+    {
+      "path": "tests/test_security_review.py",
+      "bytes": 9840,
+      "sha256": "34c4eac3dabc0b82a46e0e594fed03acaf4beddae7b86e7a8759d6a0ab5f2867"
+    },
+    {
+      "path": "tests/test_skills.py",
+      "bytes": 4604,
+      "sha256": "1402b84031b2b718050e522a04b9d91d987ffe45b03b630285eebc86f67509ef"
+    },
+    {
+      "path": "tests/test_streaming.py",
+      "bytes": 5164,
+      "sha256": "a72008e524d0e453362ed0859ebfa910afe83f2ab9caa56cde2f2e5952771595"
+    },
+    {
+      "path": "tests/test_tabs.py",
+      "bytes": 4905,
+      "sha256": "313d17e4f2da0e1498bb6dc4b477e7df8c4e0b153e6cb3f15ec7be913cc3f5e2"
+    },
+    {
+      "path": "tests/test_transcript_recovery.py",
+      "bytes": 2808,
+      "sha256": "077ba03656cefb2b70fc7eaca64b604e321219703e88df8cbdad5306bc5cc4df"
+    },
+    {
+      "path": "tests/test_web.py",
+      "bytes": 5247,
+      "sha256": "d4a52046afe8cb890f63ab372a00d07e4318b2b3b65619b786b847ac76892909"
+    }
+  ],
+  "verification": {
+    "source_selection_verified": true,
+    "source_snapshot_created": true,
+    "file_hashes_verified": true,
+    "source_unchanged_during_capture": true,
+    "copy_matches_source": true,
+    "independent_snapshot_hash_check": true,
+    "independent_verified_at": "2026-10-18",
+    "reference_test_results_recorded": true
+  }
+}

@@ -1,0 +1,146 @@
+FFFFFFFFFFFFFFFF.......FF                                                [100%]
+================================== FAILURES ===================================
+______________ test_secret_directory_itself_is_denied[.ssh-Glob] ______________
+tests\v2\test_search_path_policy.py:18: in test_secret_directory_itself_is_denied
+    assert result.verdict == "deny"
+E   AssertionError: assert 'allow' == 'deny'
+E     
+E     - deny
+E     + allow
+______________ test_secret_directory_itself_is_denied[.ssh-Grep] ______________
+tests\v2\test_search_path_policy.py:18: in test_secret_directory_itself_is_denied
+    assert result.verdict == "deny"
+E   AssertionError: assert 'allow' == 'deny'
+E     
+E     - deny
+E     + allow
+_____________ test_secret_directory_itself_is_denied[.gnupg-Glob] _____________
+tests\v2\test_search_path_policy.py:18: in test_secret_directory_itself_is_denied
+    assert result.verdict == "deny"
+E   AssertionError: assert 'allow' == 'deny'
+E     
+E     - deny
+E     + allow
+_____________ test_secret_directory_itself_is_denied[.gnupg-Grep] _____________
+tests\v2\test_search_path_policy.py:18: in test_secret_directory_itself_is_denied
+    assert result.verdict == "deny"
+E   AssertionError: assert 'allow' == 'deny'
+E     
+E     - deny
+E     + allow
+______________ test_secret_directory_itself_is_denied[.aws-Glob] ______________
+tests\v2\test_search_path_policy.py:18: in test_secret_directory_itself_is_denied
+    assert result.verdict == "deny"
+E   AssertionError: assert 'allow' == 'deny'
+E     
+E     - deny
+E     + allow
+______________ test_secret_directory_itself_is_denied[.aws-Grep] ______________
+tests\v2\test_search_path_policy.py:18: in test_secret_directory_itself_is_denied
+    assert result.verdict == "deny"
+E   AssertionError: assert 'allow' == 'deny'
+E     
+E     - deny
+E     + allow
+____ test_default_search_path_is_checked_against_custom_deny[missing-Glob] ____
+tests\v2\test_search_path_policy.py:31: in test_default_search_path_is_checked_against_custom_deny
+    assert result.verdict == "deny"
+E   AssertionError: assert 'allow' == 'deny'
+E     
+E     - deny
+E     + allow
+____ test_default_search_path_is_checked_against_custom_deny[missing-Grep] ____
+tests\v2\test_search_path_policy.py:31: in test_default_search_path_is_checked_against_custom_deny
+    assert result.verdict == "deny"
+E   AssertionError: assert 'allow' == 'deny'
+E     
+E     - deny
+E     + allow
+_____ test_default_search_path_is_checked_against_custom_deny[empty-Glob] _____
+tests\v2\test_search_path_policy.py:31: in test_default_search_path_is_checked_against_custom_deny
+    assert result.verdict == "deny"
+E   AssertionError: assert 'allow' == 'deny'
+E     
+E     - deny
+E     + allow
+_____ test_default_search_path_is_checked_against_custom_deny[empty-Grep] _____
+tests\v2\test_search_path_policy.py:31: in test_default_search_path_is_checked_against_custom_deny
+    assert result.verdict == "deny"
+E   AssertionError: assert 'allow' == 'deny'
+E     
+E     - deny
+E     + allow
+_____ test_default_search_path_is_checked_against_custom_deny[none-Glob] ______
+tests\v2\test_search_path_policy.py:31: in test_default_search_path_is_checked_against_custom_deny
+    assert result.verdict == "deny"
+E   AssertionError: assert 'allow' == 'deny'
+E     
+E     - deny
+E     + allow
+_____ test_default_search_path_is_checked_against_custom_deny[none-Grep] ______
+tests\v2\test_search_path_policy.py:31: in test_default_search_path_is_checked_against_custom_deny
+    assert result.verdict == "deny"
+E   AssertionError: assert 'allow' == 'deny'
+E     
+E     - deny
+E     + allow
+___ test_omitted_path_cannot_search_from_inside_secret_directory[.ssh-Glob] ___
+tests\v2\test_search_path_policy.py:40: in test_omitted_path_cannot_search_from_inside_secret_directory
+    assert result.verdict == "deny"
+E   AssertionError: assert 'allow' == 'deny'
+E     
+E     - deny
+E     + allow
+___ test_omitted_path_cannot_search_from_inside_secret_directory[.ssh-Grep] ___
+tests\v2\test_search_path_policy.py:40: in test_omitted_path_cannot_search_from_inside_secret_directory
+    assert result.verdict == "deny"
+E   AssertionError: assert 'allow' == 'deny'
+E     
+E     - deny
+E     + allow
+_ test_omitted_path_cannot_search_from_inside_secret_directory[.ssh/nested-Glob] _
+tests\v2\test_search_path_policy.py:40: in test_omitted_path_cannot_search_from_inside_secret_directory
+    assert result.verdict == "deny"
+E   AssertionError: assert 'allow' == 'deny'
+E     
+E     - deny
+E     + allow
+_ test_omitted_path_cannot_search_from_inside_secret_directory[.ssh/nested-Grep] _
+tests\v2\test_search_path_policy.py:40: in test_omitted_path_cannot_search_from_inside_secret_directory
+    assert result.verdict == "deny"
+E   AssertionError: assert 'allow' == 'deny'
+E     
+E     - deny
+E     + allow
+_ test_read_targets_resolve_relative_absolute_parent_and_home_paths[Glob-path] _
+tests\unit\test_permissions.py:292: in test_read_targets_resolve_relative_absolute_parent_and_home_paths
+    assert p._read_target(tool, {key: raw}) == expected
+E   AssertionError: assert None == WindowsPath('D:/My/MO-Harness/.local/test-tmp/v201-search-root-before-20261031-r1/tmp/test_read_targets_resolve_rela1/project')
+E    +  where None = _read_target('Glob', {'path': None})
+E    +    where _read_target = <mo_harness.security.permissions.Permissions object at 0x000002A367B99B20>._read_target
+_ test_read_targets_resolve_relative_absolute_parent_and_home_paths[Grep-path] _
+tests\unit\test_permissions.py:292: in test_read_targets_resolve_relative_absolute_parent_and_home_paths
+    assert p._read_target(tool, {key: raw}) == expected
+E   AssertionError: assert None == WindowsPath('D:/My/MO-Harness/.local/test-tmp/v201-search-root-before-20261031-r1/tmp/test_read_targets_resolve_rela2/project')
+E    +  where None = _read_target('Grep', {'path': None})
+E    +    where _read_target = <mo_harness.security.permissions.Permissions object at 0x000002A367BCFA70>._read_target
+=========================== short test summary info ===========================
+FAILED tests/v2/test_search_path_policy.py::test_secret_directory_itself_is_denied[.ssh-Glob]
+FAILED tests/v2/test_search_path_policy.py::test_secret_directory_itself_is_denied[.ssh-Grep]
+FAILED tests/v2/test_search_path_policy.py::test_secret_directory_itself_is_denied[.gnupg-Glob]
+FAILED tests/v2/test_search_path_policy.py::test_secret_directory_itself_is_denied[.gnupg-Grep]
+FAILED tests/v2/test_search_path_policy.py::test_secret_directory_itself_is_denied[.aws-Glob]
+FAILED tests/v2/test_search_path_policy.py::test_secret_directory_itself_is_denied[.aws-Grep]
+FAILED tests/v2/test_search_path_policy.py::test_default_search_path_is_checked_against_custom_deny[missing-Glob]
+FAILED tests/v2/test_search_path_policy.py::test_default_search_path_is_checked_against_custom_deny[missing-Grep]
+FAILED tests/v2/test_search_path_policy.py::test_default_search_path_is_checked_against_custom_deny[empty-Glob]
+FAILED tests/v2/test_search_path_policy.py::test_default_search_path_is_checked_against_custom_deny[empty-Grep]
+FAILED tests/v2/test_search_path_policy.py::test_default_search_path_is_checked_against_custom_deny[none-Glob]
+FAILED tests/v2/test_search_path_policy.py::test_default_search_path_is_checked_against_custom_deny[none-Grep]
+FAILED tests/v2/test_search_path_policy.py::test_omitted_path_cannot_search_from_inside_secret_directory[.ssh-Glob]
+FAILED tests/v2/test_search_path_policy.py::test_omitted_path_cannot_search_from_inside_secret_directory[.ssh-Grep]
+FAILED tests/v2/test_search_path_policy.py::test_omitted_path_cannot_search_from_inside_secret_directory[.ssh/nested-Glob]
+FAILED tests/v2/test_search_path_policy.py::test_omitted_path_cannot_search_from_inside_secret_directory[.ssh/nested-Grep]
+FAILED tests/unit/test_permissions.py::test_read_targets_resolve_relative_absolute_parent_and_home_paths[Glob-path]
+FAILED tests/unit/test_permissions.py::test_read_targets_resolve_relative_absolute_parent_and_home_paths[Grep-path]
+18 failed, 7 passed in 0.36s

@@ -1,0 +1,130 @@
+FFFFFFFFFFFFFFFFFFFF.F.                                                  [100%]
+================================== FAILURES ===================================
+E   AssertionError: assert 'allow' == 'deny'
+      
+      - deny
+      + allow
+D:\My\MO-Harness\tests\v2\test_permission_path_forms.py:24: AssertionError: assert 'allow' == 'deny'
+E   AssertionError: assert 'allow' == 'deny'
+      
+      - deny
+      + allow
+D:\My\MO-Harness\tests\v2\test_permission_path_forms.py:24: AssertionError: assert 'allow' == 'deny'
+E   AssertionError: assert 'allow' == 'deny'
+      
+      - deny
+      + allow
+D:\My\MO-Harness\tests\v2\test_permission_path_forms.py:24: AssertionError: assert 'allow' == 'deny'
+E   AssertionError: assert 'allow' == 'deny'
+      
+      - deny
+      + allow
+D:\My\MO-Harness\tests\v2\test_permission_path_forms.py:24: AssertionError: assert 'allow' == 'deny'
+E   AssertionError: assert 'allow' == 'deny'
+      
+      - deny
+      + allow
+D:\My\MO-Harness\tests\v2\test_permission_path_forms.py:24: AssertionError: assert 'allow' == 'deny'
+E   AssertionError: assert 'allow' == 'deny'
+      
+      - deny
+      + allow
+D:\My\MO-Harness\tests\v2\test_permission_path_forms.py:24: AssertionError: assert 'allow' == 'deny'
+E   AssertionError: assert 'allow' == 'deny'
+      
+      - deny
+      + allow
+D:\My\MO-Harness\tests\v2\test_permission_path_forms.py:24: AssertionError: assert 'allow' == 'deny'
+E   AssertionError: assert 'allow' == 'deny'
+      
+      - deny
+      + allow
+D:\My\MO-Harness\tests\v2\test_permission_path_forms.py:24: AssertionError: assert 'allow' == 'deny'
+E   AssertionError: assert 'allow' == 'deny'
+      
+      - deny
+      + allow
+D:\My\MO-Harness\tests\v2\test_permission_path_forms.py:24: AssertionError: assert 'allow' == 'deny'
+E   AssertionError: assert 'allow' == 'deny'
+      
+      - deny
+      + allow
+D:\My\MO-Harness\tests\v2\test_permission_path_forms.py:24: AssertionError: assert 'allow' == 'deny'
+E   AssertionError: assert 'allow' == 'deny'
+      
+      - deny
+      + allow
+D:\My\MO-Harness\tests\v2\test_permission_path_forms.py:24: AssertionError: assert 'allow' == 'deny'
+E   AssertionError: assert 'allow' == 'deny'
+      
+      - deny
+      + allow
+D:\My\MO-Harness\tests\v2\test_permission_path_forms.py:24: AssertionError: assert 'allow' == 'deny'
+E   AssertionError: assert 'allow' == 'deny'
+      
+      - deny
+      + allow
+D:\My\MO-Harness\tests\v2\test_permission_path_forms.py:24: AssertionError: assert 'allow' == 'deny'
+E   AssertionError: assert 'allow' == 'deny'
+      
+      - deny
+      + allow
+D:\My\MO-Harness\tests\v2\test_permission_path_forms.py:24: AssertionError: assert 'allow' == 'deny'
+E   AssertionError: assert 'allow' == 'deny'
+      
+      - deny
+      + allow
+D:\My\MO-Harness\tests\v2\test_permission_path_forms.py:24: AssertionError: assert 'allow' == 'deny'
+E   AssertionError: assert 'allow' == 'deny'
+      
+      - deny
+      + allow
+D:\My\MO-Harness\tests\v2\test_permission_path_forms.py:24: AssertionError: assert 'allow' == 'deny'
+E   AssertionError: assert 'allow' == 'deny'
+      
+      - deny
+      + allow
+D:\My\MO-Harness\tests\v2\test_permission_path_forms.py:24: AssertionError: assert 'allow' == 'deny'
+E   AssertionError: assert 'allow' == 'deny'
+      
+      - deny
+      + allow
+D:\My\MO-Harness\tests\v2\test_permission_path_forms.py:24: AssertionError: assert 'allow' == 'deny'
+E   AssertionError: assert 'allow' == 'deny'
+      
+      - deny
+      + allow
+D:\My\MO-Harness\tests\v2\test_permission_path_forms.py:24: AssertionError: assert 'allow' == 'deny'
+E   AssertionError: assert 'allow' == 'deny'
+      
+      - deny
+      + allow
+D:\My\MO-Harness\tests\v2\test_permission_path_forms.py:24: AssertionError: assert 'allow' == 'deny'
+E   AssertionError: assert 'allow' == 'deny'
+      
+      - deny
+      + allow
+D:\My\MO-Harness\tests\v2\test_permission_path_forms.py:34: AssertionError: assert 'allow' == 'deny'
+=========================== short test summary info ===========================
+FAILED tests/v2/test_permission_path_forms.py::test_secret_paths_stay_denied_despite_mode_or_grants[Read-file_path-True-default]
+FAILED tests/v2/test_permission_path_forms.py::test_secret_paths_stay_denied_despite_mode_or_grants[Read-file_path-True-acceptEdits]
+FAILED tests/v2/test_permission_path_forms.py::test_secret_paths_stay_denied_despite_mode_or_grants[Read-file_path-True-bypassPermissions]
+FAILED tests/v2/test_permission_path_forms.py::test_secret_paths_stay_denied_despite_mode_or_grants[Read-file_path-True-plan]
+FAILED tests/v2/test_permission_path_forms.py::test_secret_paths_stay_denied_despite_mode_or_grants[Glob-path-True-default]
+FAILED tests/v2/test_permission_path_forms.py::test_secret_paths_stay_denied_despite_mode_or_grants[Glob-path-True-acceptEdits]
+FAILED tests/v2/test_permission_path_forms.py::test_secret_paths_stay_denied_despite_mode_or_grants[Glob-path-True-bypassPermissions]
+FAILED tests/v2/test_permission_path_forms.py::test_secret_paths_stay_denied_despite_mode_or_grants[Glob-path-True-plan]
+FAILED tests/v2/test_permission_path_forms.py::test_secret_paths_stay_denied_despite_mode_or_grants[Grep-path-True-default]
+FAILED tests/v2/test_permission_path_forms.py::test_secret_paths_stay_denied_despite_mode_or_grants[Grep-path-True-acceptEdits]
+FAILED tests/v2/test_permission_path_forms.py::test_secret_paths_stay_denied_despite_mode_or_grants[Grep-path-True-bypassPermissions]
+FAILED tests/v2/test_permission_path_forms.py::test_secret_paths_stay_denied_despite_mode_or_grants[Grep-path-True-plan]
+FAILED tests/v2/test_permission_path_forms.py::test_secret_paths_stay_denied_despite_mode_or_grants[Write-file_path-False-default]
+FAILED tests/v2/test_permission_path_forms.py::test_secret_paths_stay_denied_despite_mode_or_grants[Write-file_path-False-acceptEdits]
+FAILED tests/v2/test_permission_path_forms.py::test_secret_paths_stay_denied_despite_mode_or_grants[Write-file_path-False-bypassPermissions]
+FAILED tests/v2/test_permission_path_forms.py::test_secret_paths_stay_denied_despite_mode_or_grants[Write-file_path-False-plan]
+FAILED tests/v2/test_permission_path_forms.py::test_secret_paths_stay_denied_despite_mode_or_grants[Edit-file_path-False-default]
+FAILED tests/v2/test_permission_path_forms.py::test_secret_paths_stay_denied_despite_mode_or_grants[Edit-file_path-False-acceptEdits]
+FAILED tests/v2/test_permission_path_forms.py::test_secret_paths_stay_denied_despite_mode_or_grants[Edit-file_path-False-bypassPermissions]
+FAILED tests/v2/test_permission_path_forms.py::test_secret_paths_stay_denied_despite_mode_or_grants[Edit-file_path-False-plan]
+FAILED tests/v2/test_permission_path_forms.py::test_custom_read_regex_still_matches_native_and_posix_paths[posix]
+21 failed, 2 passed in 0.15s

@@ -1,0 +1,20 @@
+FF                                                                       [100%]
+================================== FAILURES ===================================
+_________ test_custom_relative_rule_accepts_native_separators[Write] __________
+tests\v2\test_edit_path_policy.py:55: in test_custom_relative_rule_accepts_native_separators
+    assert result.verdict == "deny"
+E   AssertionError: assert 'allow' == 'deny'
+E     
+E     - deny
+E     + allow
+__________ test_custom_relative_rule_accepts_native_separators[Edit] __________
+tests\v2\test_edit_path_policy.py:55: in test_custom_relative_rule_accepts_native_separators
+    assert result.verdict == "deny"
+E   AssertionError: assert 'allow' == 'deny'
+E     
+E     - deny
+E     + allow
+=========================== short test summary info ===========================
+FAILED tests/v2/test_edit_path_policy.py::test_custom_relative_rule_accepts_native_separators[Write]
+FAILED tests/v2/test_edit_path_policy.py::test_custom_relative_rule_accepts_native_separators[Edit]
+2 failed in 0.11s

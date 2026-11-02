@@ -1,0 +1,84 @@
+FFFFFFFFFF......                                                         [100%]
+================================== FAILURES ===================================
+___ test_curated_inbox_is_denied_for_equivalent_edit_targets[native-Write] ____
+tests\v2\test_edit_path_policy.py:31: in test_curated_inbox_is_denied_for_equivalent_edit_targets
+    assert result.verdict == "deny"
+E   AssertionError: assert 'allow' == 'deny'
+E     
+E     - deny
+E     + allow
+____ test_curated_inbox_is_denied_for_equivalent_edit_targets[native-Edit] ____
+tests\v2\test_edit_path_policy.py:31: in test_curated_inbox_is_denied_for_equivalent_edit_targets
+    assert result.verdict == "deny"
+E   AssertionError: assert 'allow' == 'deny'
+E     
+E     - deny
+E     + allow
+_ test_curated_inbox_is_denied_for_equivalent_edit_targets[inside-inbox-Write] _
+tests\v2\test_edit_path_policy.py:31: in test_curated_inbox_is_denied_for_equivalent_edit_targets
+    assert result.verdict == "deny"
+E   AssertionError: assert 'allow' == 'deny'
+E     
+E     - deny
+E     + allow
+_ test_curated_inbox_is_denied_for_equivalent_edit_targets[inside-inbox-Edit] _
+tests\v2\test_edit_path_policy.py:31: in test_curated_inbox_is_denied_for_equivalent_edit_targets
+    assert result.verdict == "deny"
+E   AssertionError: assert 'allow' == 'deny'
+E     
+E     - deny
+E     + allow
+_ test_curated_inbox_is_denied_for_equivalent_edit_targets[parent-components-Write] _
+tests\v2\test_edit_path_policy.py:31: in test_curated_inbox_is_denied_for_equivalent_edit_targets
+    assert result.verdict == "deny"
+E   AssertionError: assert 'allow' == 'deny'
+E     
+E     - deny
+E     + allow
+_ test_curated_inbox_is_denied_for_equivalent_edit_targets[parent-components-Edit] _
+tests\v2\test_edit_path_policy.py:31: in test_curated_inbox_is_denied_for_equivalent_edit_targets
+    assert result.verdict == "deny"
+E   AssertionError: assert 'allow' == 'deny'
+E     
+E     - deny
+E     + allow
+_________ test_custom_path_rule_checks_resolved_target[native-Write] __________
+tests\v2\test_edit_path_policy.py:44: in test_custom_path_rule_checks_resolved_target
+    assert result.verdict == "deny"
+E   AssertionError: assert 'allow' == 'deny'
+E     
+E     - deny
+E     + allow
+__________ test_custom_path_rule_checks_resolved_target[native-Edit] __________
+tests\v2\test_edit_path_policy.py:44: in test_custom_path_rule_checks_resolved_target
+    assert result.verdict == "deny"
+E   AssertionError: assert 'allow' == 'deny'
+E     
+E     - deny
+E     + allow
+__________ test_custom_path_rule_checks_resolved_target[posix-Write] __________
+tests\v2\test_edit_path_policy.py:44: in test_custom_path_rule_checks_resolved_target
+    assert result.verdict == "deny"
+E   AssertionError: assert 'allow' == 'deny'
+E     
+E     - deny
+E     + allow
+__________ test_custom_path_rule_checks_resolved_target[posix-Edit] ___________
+tests\v2\test_edit_path_policy.py:44: in test_custom_path_rule_checks_resolved_target
+    assert result.verdict == "deny"
+E   AssertionError: assert 'allow' == 'deny'
+E     
+E     - deny
+E     + allow
+=========================== short test summary info ===========================
+FAILED tests/v2/test_edit_path_policy.py::test_curated_inbox_is_denied_for_equivalent_edit_targets[native-Write]
+FAILED tests/v2/test_edit_path_policy.py::test_curated_inbox_is_denied_for_equivalent_edit_targets[native-Edit]
+FAILED tests/v2/test_edit_path_policy.py::test_curated_inbox_is_denied_for_equivalent_edit_targets[inside-inbox-Write]
+FAILED tests/v2/test_edit_path_policy.py::test_curated_inbox_is_denied_for_equivalent_edit_targets[inside-inbox-Edit]
+FAILED tests/v2/test_edit_path_policy.py::test_curated_inbox_is_denied_for_equivalent_edit_targets[parent-components-Write]
+FAILED tests/v2/test_edit_path_policy.py::test_curated_inbox_is_denied_for_equivalent_edit_targets[parent-components-Edit]
+FAILED tests/v2/test_edit_path_policy.py::test_custom_path_rule_checks_resolved_target[native-Write]
+FAILED tests/v2/test_edit_path_policy.py::test_custom_path_rule_checks_resolved_target[native-Edit]
+FAILED tests/v2/test_edit_path_policy.py::test_custom_path_rule_checks_resolved_target[posix-Write]
+FAILED tests/v2/test_edit_path_policy.py::test_custom_path_rule_checks_resolved_target[posix-Edit]
+10 failed, 6 passed in 0.20s
