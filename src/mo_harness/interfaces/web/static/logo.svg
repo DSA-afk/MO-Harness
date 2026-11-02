@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none">
+  <title>MO-Harness</title>
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="#eeede9"/>
+  <svg x="8" y="16" width="48" height="32" viewBox="0 0 36 24" fill="none" stroke="#292723" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M3 19V5l7 9 7-9v14M27 5a6 6 0 0 1 6 6v2a6 6 0 0 1-12 0v-2a6 6 0 0 1 6-6Z"/>
+  </svg>
+</svg>

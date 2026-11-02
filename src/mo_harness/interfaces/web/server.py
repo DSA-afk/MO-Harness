@@ -1,0 +1,897 @@
+"""浏览器面板前端：一个页面、一个 WebSocket，与终端使用相同的 ``Session``。
+
+与终端 REPL 一样，不持有代理逻辑：将总线事件转发到页面，
+并调用 ``Session`` 方法处理页面发回的内容。
+
+连接权限：服务器仅绑定 127.0.0.1；每个请求必须在 ``Host`` 头中指定此主机
+（阻止 DNS 重绑定），带 ``Origin`` 头的 WebSocket 必须来自此页面，
+且 WebSocket 需要每次启动时生成并在终端打印一次的令牌。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import copy
+import dataclasses
+import hmac
+import importlib.util
+import itertools
+import os
+import secrets
+import shutil
+import subprocess
+import sys
+import time
+import uuid
+from collections.abc import AsyncIterator, Callable
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, PlainTextResponse, Response
+from fastapi.staticfiles import StaticFiles
+from starlette.types import ASGIApp, Receive, Scope, Send
+
+from mo_harness.config import ModelSpec
+from mo_harness.core import events as ev
+from mo_harness.extensions.mcp_client import McpManager
+from mo_harness.interfaces.preview import (
+    OutsideProject,
+    list_dir,
+    preview_change,
+    read_file,
+)
+from mo_harness.interfaces.repl.terminal import run_async_command, run_command
+from mo_harness.interfaces.web.vendor import (
+    design_dir,
+    design_ready,
+    monaco_dir,
+    monaco_ready,
+)
+from mo_harness.runtime.loop import Session
+
+# 静态页面仍与 server.py 相邻，随 web 目录一起迁移。
+STATIC = Path(__file__).parent / "static"
+POLICY_VIOLATION = 1008
+CDN = "https://cdn.jsdelivr.net"  # 代码查看器、3D 库和字体从此加载；参见 index.html
+QUIET_EVENTS = (ev.HookContext,)  # 体积大且仅在转录中有用
+
+def mcp_servers(manager: McpManager | None) -> list[dict[str, Any]]:
+    """每个已配置 MCP 服务器一行，用于面板的侧栏和场景。"""
+    if manager is None:
+        return []
+
+    rows = []
+    for name, server in manager.servers.items():
+        # 错误状态优先；否则依据已有连接状态区分运行与空闲。
+        # 这里读取现有状态，不主动连接或刷新工具列表。
+        state = "failed" if server.error else "running" if server.running else "idle"
+        rows.append(
+            {
+                "name": name,
+                "transport": server.config.transport,
+                "tools": len(manager.listings.get(name, [])),
+                "state": state,
+                "error": server.error,
+            }
+        )
+    return rows
+
+class HostGuard:
+    """拒绝 Host 头不是本服务器地址的任何请求。"""
+
+    def __init__(self, app: ASGIApp, allowed_hosts: set[str]) -> None:
+        # 保存后续 ASGI 应用及允许的完整 Host 值。
+        self.app = app
+        self.allowed_hosts = allowed_hosts
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        # 只检查 HTTP 和 WebSocket；生命周期等其他类型直接转交。
+        if scope["type"] in ("http", "websocket"):
+            host = dict(scope["headers"]).get(b"host", b"").decode("latin-1")
+
+            # 保留原版的精确匹配，不新增大小写、端口或缺失值回退。
+            if host not in self.allowed_hosts:
+                if scope["type"] == "websocket":
+                    await send({"type": "websocket.close", "code": POLICY_VIOLATION})
+                else:
+                    await PlainTextResponse("未知主机", 421)(scope, receive, send)
+                return
+
+        # 通过检查后，将原始请求和收发接口交给后续应用。
+        await self.app(scope, receive, send)
+
+
+class CapturedOutput:
+    """替代终端打印器，使斜杠命令可以回答到页面中。"""
+
+    def __init__(self) -> None:
+        self.rows: list[str] = []
+
+    def line(self, text: str = "") -> None:
+        # 复用终端命令的 line 接口，先收集文字，稍后由 Web 返回页面。
+        self.rows.append(text)
+
+
+class Tab:
+    """面板中的一个会话：拥有自己的转录、模型、模式、任务和审批。"""
+
+    def __init__(self, panel: Panel, tab_id: str, session: Session, label: str) -> None:
+        self.panel = panel
+        self.id = tab_id
+        self.session = session
+        self.label = label
+
+        # 审批 ID 对应“展示请求 + 等待用户答案的 Future”。
+        self.pending: dict[str, tuple[dict[str, Any], asyncio.Future[str]]] = {}
+        # 随 Tab 生命周期保存子会话过程，支持切换、刷新；不写入父模型上下文。
+        self.subagents: dict[str, dict[str, Any]] = {}
+        # 用单调时钟记录整轮（含思考、工具及审批等待），不写入模型消息或转录。
+        self._reply_clock: float | None = None
+        self._turn_before: dict[int, Any] = {}
+        self._message_timings: dict[int, tuple[Any, dict[str, Any]]] = {}
+        self._child_clocks: dict[str, float] = {}
+
+        # turn 保存当前轮次任务；ended 标记是否已收到轮次结束事件。
+        # 事件到达时，任务自身可能还没有完成最后的返回和清理。
+        self.turn: asyncio.Task[Any] | None = None
+        self.ended = False
+
+        # 接收 Session 事件，并由当前 Tab 承担浏览器审批。
+        # Session 需要审批时会调用本类的 ask 方法。
+        session.bus.subscribe(self.on_event)
+        session.approver = self
+
+# ----------------------------------------------------------- 核心 -> 页面
+
+    def on_event(self, event: ev.Event) -> None:
+        # HookContext 不转发给页面；这里不修改 Session 或转录中的数据。
+        if isinstance(event, QUIET_EVENTS):
+            return
+        # 终端仍接收原有 Notice/HookBlocked；Web 在子会话内展示一次即可。
+        if ev.active_subagent.get() and isinstance(event, (ev.Notice, ev.HookBlocked)):
+            return
+
+        # 事件类名成为协议 type，数据类字段转换成可发送的数据字典。
+        payload = {"type": type(event).__name__, **dataclasses.asdict(event)}
+
+        if isinstance(event, ev.TurnStarted):
+            self._reply_clock = time.monotonic()
+            self._turn_before = {id(m): m for m in self.session.messages}
+            payload["reply_timing"] = self.reply_timing()
+        elif isinstance(event, ev.TurnEnded) and self._reply_clock is not None:
+            timing = self.reply_timing(event.reason)
+            payload["reply_timing"] = timing
+            for message in self.session.messages:
+                if message.role == "assistant" and not message.is_meta and id(message) not in self._turn_before:
+                    self._message_timings[id(message)] = (message, timing)
+            self._reply_clock = None
+            self._turn_before.clear()
+
+        if isinstance(event, ev.SubagentStarted):
+            self._child_clocks[event.run_id] = time.monotonic()
+            payload["reply_timing"] = {"elapsed_ms": 0, "running": True}
+            self.subagents[event.run_id] = {**payload, "status": "working", "events": []}
+        elif isinstance(event, ev.SubagentEvent):
+            nested = {"type": type(event.event).__name__, **dataclasses.asdict(event.event)}
+            payload["event"] = nested
+            run = self.subagents.get(event.run_id)
+            if run is not None:
+                rows = run["events"]
+                # 合并相邻流式增量，重连快照不为每个 token 增加一个对象。
+                if rows and nested["type"] in ("TextDelta", "ReasoningDelta") and rows[-1]["type"] == nested["type"]:
+                    rows[-1] = {**rows[-1], "text": rows[-1]["text"] + nested["text"]}
+                else:
+                    rows.append(nested)
+        elif isinstance(event, ev.SubagentFinished):
+            run = self.subagents.get(event.run_id)
+            if run is not None:
+                started = self._child_clocks.pop(event.run_id, None)
+                if started is not None:
+                    payload["reply_timing"] = self.clock_snapshot(started, event.reason)
+                    run["reply_timing"] = payload["reply_timing"]
+                run.update(status=event.reason, tool_calls=event.tool_calls)
+
+        if isinstance(event, ev.UsageUpdated):
+            # 采用计量器的当前状态，补齐页面需要的累计用量等字段。
+            payload.update(self.usage())
+
+        self.broadcast(payload)
+
+        if isinstance(event, ev.TurnStarted | ev.TurnEnded):
+            # 保留顺序：先转发事件，再更新结束标记并广播标签列表。
+            self.ended = isinstance(event, ev.TurnEnded)
+            self.panel.broadcast(self.panel.tabs_payload())
+
+    def broadcast(self, payload: dict[str, Any]) -> None:
+        # 统一附加所属标签 ID；Panel 负责投递到各浏览器连接的队列。
+        self.panel.broadcast({**payload, "tab": self.id})
+
+    @staticmethod
+    def clock_snapshot(started: float, reason: str = "") -> dict[str, Any]:
+        return {"elapsed_ms": max(0, round((time.monotonic() - started) * 1000)),
+                "running": not bool(reason), "reason": reason}
+
+    def reply_timing(self, reason: str = "") -> dict[str, Any] | None:
+        return self.clock_snapshot(self._reply_clock, reason) if self._reply_clock is not None else None
+
+    def message_timing(self, message: Any) -> dict[str, Any] | None:
+        if message.role != "assistant" or message.is_meta:
+            return None
+        if self._reply_clock is not None and id(message) not in self._turn_before:
+            return self.reply_timing()
+        record = self._message_timings.get(id(message))
+        return record[1] if record is not None and record[0] is message else None
+
+    def child_snapshot(self) -> list[dict[str, Any]]:
+        runs = copy.deepcopy(list(self.subagents.values()))
+        for run in runs:
+            if (started := self._child_clocks.get(run["run_id"])) is not None:
+                run["reply_timing"] = self.clock_snapshot(started)
+        return runs
+
+    def usage(self) -> dict[str, Any]:
+        # 将会话计量器整理成页面协议，不在界面层重新计算或记录用量。
+        meter = self.session.meter
+        return {
+            "prompt_tokens": meter.prompt_tokens,
+            "completion_tokens": meter.completion_tokens,
+            "cached_tokens": meter.cached_tokens,
+            "context_window": meter.context_window,
+            "soft_budget": meter.soft_budget,
+            "context_used": meter.used,
+            "context_fraction": meter.fraction,
+            "total_prompt": meter.total_prompt,
+            "total_completion": meter.total_completion,
+            "requests": meter.requests,
+        }
+
+    def state(self) -> dict[str, Any]:
+        # 页面初次连接或请求刷新时，使用这份状态快照重建显示。
+        session = self.session
+        # clear/compact/resume 后只保留仍在历史中的对象，避免把旧耗时贴到新回复。
+        live_ids = {id(m) for m in session.messages}
+        self._message_timings = {key: value for key, value in self._message_timings.items() if key in live_ids}
+        return {
+            "type": "State",
+            "tab": self.id,
+            "label": self.label,
+            "model": session.model.id,
+            "models": list(self.panel.models),
+            "mode": session.permissions.mode,
+            "cwd": str(session.cwd),
+            "session_id": session.transcript.session_id,
+            "sandbox": session.tool_ctx.sandbox.enabled,
+            "busy": self.busy,
+            "reply_timing": self.reply_timing(),
+            "todos": list(session.tool_ctx.todos),
+            "plan": session.plan,
+            "touched": list(session.touched),
+            "usage": self.usage(),
+
+            # 页面历史排除元消息，保留原消息的角色与内容块结构。
+            "history": [
+                {"role": m.role, "blocks": m.blocks(), "reply_timing": self.message_timing(m)}
+                for m in session.messages
+                if not m.is_meta
+            ],
+
+            # 只发送审批请求数据，Future 留在服务器内等待答案。
+            "approvals": [request for request, _ in self.pending.values()],
+            "subagents": self.child_snapshot(),
+
+            # 当前 Session 没有 MCP 管理器时，使用面板共享的管理器。
+            "mcp": mcp_servers(session.mcp or self.panel.mcp),
+        }
+
+    # ----------------------------------------------------------- 审批
+
+    async def ask(self, tool_name: str, tool_input: dict[str, Any], reason: str) -> bool:
+        """``Approver`` 协议：在每个打开的页面中显示对话框并等待。"""
+        # 为本次审批生成 ID，页面通过该 ID 回传答案。
+        request_id = uuid.uuid4().hex[:12]
+        request = {
+            "type": "ApprovalRequest",
+            "tab": self.id,
+            "id": request_id,
+            "tool": tool_name,
+            "input": tool_input,
+            "reason": reason,
+        }
+        # 仍由同一个 Future 和权限集合处理答案，仅增加请求的展示归属。
+        if run_id := ev.active_subagent.get():
+            request["agent_run_id"] = run_id
+
+        # 文件修改附带差异预览；其他工具保留原始输入供页面展示。
+        change = preview_change(tool_name, tool_input, self.session.tool_ctx)
+        if change is not None:
+            request["diff"] = {**dataclasses.asdict(change), "unified": change.unified()}
+
+        # Future 留在服务器内，等待 handle 收到页面答案后填入结果。
+        future: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+        self.pending[request_id] = (request, future)
+
+        # 先登记待审批状态，再广播请求和标签列表。
+        self.broadcast(request)
+        self.panel.broadcast(self.panel.tabs_payload())
+
+        try:
+            answer = await future
+        finally:
+            # 等待正常结束、取消或抛出异常时，都移除本次审批。
+            # 这一 finally 只覆盖上面的 await，不扩大到之前的广播步骤。
+            self.pending.pop(request_id, None)
+            self.broadcast({"type": "ApprovalResolved", "id": request_id})
+            self.panel.broadcast(self.panel.tabs_payload())
+
+        if answer == "always":
+            # 按工具名记录本会话允许，供后续权限判断使用。
+            self.session.permissions.session_allow.add(tool_name)
+
+        return answer in ("yes", "always")
+
+ # ----------------------------------------------------------- 页面 -> 核心
+
+    @property
+    def busy(self) -> bool:
+        # 任务存在、尚未完成，并且尚未收到 TurnEnded，才显示为忙碌。
+        return self.turn is not None and not self.turn.done() and not self.ended
+
+    async def handle(self, message: dict[str, Any], reply: asyncio.Queue[dict[str, Any]]) -> None:
+        # message 来自页面；reply 是当前请求所属连接的回复队列。
+        kind = message.get("type")
+
+        if kind == "prompt":
+            text = str(message.get("text") or "").strip()
+
+            # 斜杠命令可能直接输出结果，也可能返回模型提示词。
+            if text.startswith("/"):
+                text = await self.command(text, reply)
+            if text:
+                self.start_turn(text, reply)
+
+        elif kind == "cancel":
+            # 只发出取消请求，具体清理由 Session 的取消流程完成。
+            self.session.cancel()
+
+        elif kind == "approval":
+            entry = self.pending.get(str(message.get("id")))
+            answer = str(message.get("answer"))
+
+            # 忽略不存在、已经完成或答案不合法的审批回复。
+            if entry and not entry[1].done() and answer in ("yes", "always", "no"):
+                entry[1].set_result(answer)
+
+        elif kind == "state":
+            # 状态查询只回复发起查询的连接。
+            reply.put_nowait(self.state())
+
+        elif kind in ("tree", "open"):
+            relative = str(message.get("path") or "")
+            try:
+                if kind == "tree":
+                    entries = list_dir(self.session.cwd, relative)
+                    reply.put_nowait(
+                        {"type": "Tree", "tab": self.id, "path": relative, "entries": entries}
+                    )
+                else:
+                    reply.put_nowait(
+                        {
+                            "type": "FileContent",
+                            "tab": self.id,
+                            **read_file(self.session.cwd, relative),
+                        }
+                    )
+            except OutsideProject:
+                # 保留原版：两种请求越界时都返回 FileContent 错误消息。
+                # 其他异常不在此处扩大捕获。
+                reply.put_nowait(
+                    {
+                        "type": "FileContent",
+                        "tab": self.id,
+                        "path": relative,
+                        "error": "路径位于项目目录之外",
+                    }
+                )
+
+    def start_turn(self, text: str, reply: asyncio.Queue[dict[str, Any]]) -> None:
+        if self.busy:
+            reply.put_nowait(
+                {
+                    "type": "Notice",
+                    "tab": self.id,
+                    "level": "warn",
+                    "text": "任务正在执行，请先停止当前任务",
+                }
+            )
+            return
+
+        # 创建轮次任务后立即返回，使页面消息循环能继续接收审批和取消。
+        self.turn = asyncio.create_task(self.session.send(text))
+
+    async def command(self, text: str, reply: asyncio.Queue[dict[str, Any]]) -> str:
+        """运行斜杠命令。返回其代表的提示词，或空字符串。"""
+        words = text.split()
+
+        def answer(body: str) -> None:
+            # 命令输出只返回当前连接，并携带原命令和所属标签。
+            reply.put_nowait(
+                {"type": "CommandOutput", "tab": self.id, "command": text, "text": body}
+            )
+
+        if words[0] in ("/quit", "/exit"):
+            # Web 中只提示关闭方式；此分支本身不关闭标签或服务。
+            answer("关闭当前会话标签；在终端按 Ctrl-C 可退出 AgentForge")
+            return ""
+
+        if words[0] == "/open" and len(words) > 1:
+            # Web 文件查看使用 FileContent 协议，交给页面的文件区域展示。
+            await self.handle({"type": "open", "path": text.split(None, 1)[1]}, reply)
+            return ""
+
+        out = CapturedOutput()
+
+        if self.busy and words[0] == "/compact":
+            out.line("任务正在执行；请在本轮结束后使用 /compact")
+        elif await run_async_command(self.session, text, out):
+            self.broadcast(self.state())
+
+        # 保留原版判断：是否在这里返回取决于是否收集到了输出。
+        if out.rows:
+            answer("\n".join(out.rows))
+            return ""
+
+        # 复用终端命令处理；CapturedOutput 提供所需的 line 接口。
+        outcome = run_command(self.session, self.panel.models, text, out)  # type: ignore[arg-type]
+
+        if out.rows:
+            answer("\n".join(out.rows))
+
+        if words[0] == "/clear":
+            # 清空后广播状态，让所有页面同步当前标签的显示。
+            self.broadcast(self.state())
+
+        # 字符串交回 handle 启动模型轮次；布尔结果转为空字符串。
+        return outcome if isinstance(outcome, str) else ""
+
+    async def shutdown(self) -> None:
+        # 先请求取消当前轮次，再解除尚未完成的审批等待。
+        self.session.cancel()
+
+        # 使用列表快照，避免等待者清理 pending 时影响遍历。
+        for _, future in list(self.pending.values()):
+            if not future.done():
+                future.set_result("no")
+
+        if self.turn is not None:
+            # 等待轮次退出；按原版在关闭阶段抑制取消和普通异常。
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await self.turn
+
+
+# 会话工厂：接收工作目录和模型配置，同步返回一个新的 Session。
+SessionFactory = Callable[[Path, ModelSpec], Session]
+
+
+class Panel:
+    """一次启动的所有打开页面和所有标签页。
+
+    发往页面的每条消息都携带其所属的 ``tab``；页面发来的无 tab 消息
+    归入第一个标签页。标签页共享首个会话的 MCP 服务器进程；
+    关闭标签页不会停止它们。
+    """
+
+    def __init__(
+        self,
+        session: Session,
+        models: dict[str, ModelSpec],
+        token: str,
+        factory: SessionFactory | None = None,
+        max_tabs: int = 6,
+    ) -> None:
+        self.models = models
+        self.token = token
+        self.max_tabs = max_tabs
+
+        # 面板单独保存共享 MCP 管理器，供整体关闭时使用。
+        self.mcp = session.mcp
+
+        # 未注入工厂时，以构造 Panel 时传入的 session 作为固定模板。
+        self.factory = factory or (lambda cwd, model: _sibling_session(session, cwd, model))  # noqa: F821
+
+        # 每个浏览器连接对应一个发送队列；标签表保存服务端会话。
+        self.clients: set[asyncio.Queue[dict[str, Any]]] = set()
+        self.tabs: dict[str, Tab] = {}
+        self._numbers = itertools.count(1)
+
+        # 这里只创建首个 Tab 并接入事件与审批，不启动 Session。
+        self.add_tab(session)
+
+    @property
+    def first(self) -> Tab:
+        # 按字典插入顺序取得当前仍存在的第一个标签。
+        return next(iter(self.tabs.values()))
+
+    @property
+    def session(self) -> Session:
+        return self.first.session
+
+    def add_tab(self, session: Session, label: str = "") -> Tab:
+        # 编号持续递增，关闭标签后不回收旧编号。
+        number = next(self._numbers)
+        tab = Tab(self, f"t{number}", session, label or f"会话 {number}")
+        self.tabs[tab.id] = tab
+        return tab
+
+    def tabs_payload(self) -> dict[str, Any]:
+        # 标签列表只包含摘要；完整会话内容由 Tab.state 提供。
+        return {
+            "type": "Tabs",
+            "max": self.max_tabs,
+            "tabs": [
+                {
+                    "id": tab.id,
+                    "label": tab.label,
+                    "model": tab.session.model.id,
+                    "busy": tab.busy,
+                    "waiting": bool(tab.pending),
+                }
+                for tab in self.tabs.values()
+            ],
+        }
+
+    def broadcast(self, payload: dict[str, Any]) -> None:
+        # 同一消息投递到各连接队列；实际 WebSocket 发送由后续代码完成。
+        for queue in self.clients:
+            queue.put_nowait(payload)
+
+    def start_turn(self, text: str, reply: asyncio.Queue[dict[str, Any]]) -> None:
+        # 保留原版入口：未指定标签的调用交给当前第一个标签。
+        self.first.start_turn(text, reply)
+
+    async def handle(self, message: dict[str, Any], reply: asyncio.Queue[dict[str, Any]]) -> None:
+        kind = message.get("type")
+
+        if kind == "tab_new":
+            await self.new_tab(message, reply)
+
+        elif kind == "tab_close":
+            await self.close_tab(str(message.get("tab")), reply)
+
+        elif kind == "tab_rename":
+            tab = self.tabs.get(str(message.get("tab")))
+            label = str(message.get("label") or "").strip()[:40]
+            if tab and label:
+                tab.label = label
+                self.broadcast(self.tabs_payload())
+
+        elif kind == "tabs":
+            # 查询标签列表只回复发起请求的连接。
+            reply.put_nowait(self.tabs_payload())
+
+        else:
+            # 缺少标签或标签不存在时，按原版回退到当前第一个标签。
+            tab = self.tabs.get(str(message.get("tab"))) or self.first
+            await tab.handle(message, reply)
+
+    async def new_tab(self, message: dict[str, Any], reply: asyncio.Queue[dict[str, Any]]) -> None:
+        def refuse(text: str) -> None:
+            reply.put_nowait({"type": "Notice", "level": "warn", "text": text})
+
+        # 在创建入口依据当前标签数量检查上限。
+        if len(self.tabs) >= self.max_tabs:
+            refuse(f"已打开 {self.max_tabs} 个会话，达到上限（max_tabs）")
+            return
+
+        # 未指定或无法匹配模型时，沿用当前第一个标签的模型。
+        model = self.models.get(str(message.get("model") or ""), self.first.session.model)
+
+        # 未指定目录时继承第一个标签的项目入口，保留路径别名上的限制。
+        folder = str(message.get("cwd") or "").strip()
+        cwd = Path(folder).expanduser() if folder else self.first.session.requested_cwd
+        if not cwd.is_dir():
+            refuse(f"目录不存在：{cwd}")
+            return
+
+        # 保留原版顺序：构造并启动 Session 后，再建立 Tab 的事件订阅。
+        # 这里只补全绝对路径；由 Session 同时保存入口名称和解析后的执行目录。
+        session = self.factory(cwd.absolute(), model)
+        await session.start()
+        tab = self.add_tab(session)
+
+        # 同目录只发出提醒，不新增文件锁或禁止并行操作的规则。
+        if any(t.session.cwd == tab.session.cwd for t in self.tabs.values() if t is not tab):
+            tab.broadcast(
+                {
+                    "type": "Notice",
+                    "level": "warn",
+                    "text": "另一个会话正在使用此目录，修改文件时可能冲突",
+                }
+            )
+
+        # 所有窗口同步会话列表；只有发起创建的连接收到激活确认。
+        # 前端据此将待发的首条问题交给正确的新会话，避免另一窗口创建时误发。
+        self.broadcast(tab.state())
+        payload = self.tabs_payload()
+        self.broadcast(payload)
+        reply.put_nowait({**payload, "active": tab.id})
+
+    async def close_tab(self, tab_id: str, reply: asyncio.Queue[dict[str, Any]]) -> None:
+        tab = self.tabs.get(tab_id)
+        if tab is None:
+            return
+
+        if len(self.tabs) == 1:
+            reply.put_nowait({"type": "Notice", "level": "warn", "text": "请保留至少一个会话"})
+            return
+
+        # 先从标签表移除，再等待轮次和审批结束。
+        del self.tabs[tab_id]
+        await tab.shutdown()
+
+        # Session.close 会关闭自身的 MCP；先断开引用以保留共享管理器。
+        tab.session.mcp = None
+        await tab.session.close()
+
+        self.broadcast({"type": "TabClosed", "tab": tab_id})
+        self.broadcast(self.tabs_payload())
+
+    def snapshot(self) -> list[dict[str, Any]]:
+        """刚连接的页面所需的内容：每个标签页的状态，然后是标签页列表。"""
+        return [tab.state() for tab in self.tabs.values()] + [self.tabs_payload()]
+
+    async def shutdown(self, close_sessions: bool) -> None:
+        # 使用标签列表快照，按原顺序逐个等待轮次退出。
+        for tab in list(self.tabs.values()):
+            await tab.shutdown()
+
+            if close_sessions:
+                # 会话逐个关闭，共享 MCP 留到循环结束后统一关闭。
+                tab.session.mcp = None
+                await tab.session.close()
+
+        if close_sessions and self.mcp is not None:
+            await self.mcp.close()
+
+
+def _sibling_session(template: Session, cwd: Path, model: ModelSpec) -> Session:
+    """一个与 ``template`` 运行方式相同的新会话：相同的提供商、设置、Hook 和 MCP 池。"""
+    same_folder = cwd == template.cwd
+
+    # 创建新的 Session；不复制模板的消息、转录或当前任务。
+    return Session(
+        cwd=cwd,
+        model=model,
+        provider=template.provider,
+        settings=template.settings,
+        hook_settings=template._hook_settings_arg,
+        sessions_dir=template._sessions_dir,
+        mcp=template.mcp,
+
+        # 同目录复用已加载的定义；不同目录传 None，让 Session 重新发现。
+        skills=template.skills if same_folder else None,
+        commands=template.commands if same_folder else None,
+        agents=template.agents if same_folder else None,
+        models=template.models,
+    )
+
+
+def create_app(
+    session: Session,
+    models: dict[str, ModelSpec],
+    token: str,
+    port: int,
+    manage_session: bool = True,
+    factory: SessionFactory | None = None,
+) -> FastAPI:
+    # 把初始 Session 装入 Panel；后续标签管理和页面消息都交给 Panel。
+    panel = Panel(session, models, token, factory, session.settings.max_tabs)
+    origins = {f"http://127.0.0.1:{port}", f"http://localhost:{port}"}
+
+    @contextlib.asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        # 默认由 Web 应用启动初始会话；外部管理会话时跳过这一步。
+        if manage_session:
+            await session.start()
+
+        # 将控制权交给 FastAPI，应用在这里运行。
+        yield
+
+        # 正常进入关闭阶段后，清理标签任务；
+        # 是否同时关闭 Session 和共享 MCP，由 manage_session 决定。
+        await panel.shutdown(close_sessions=manage_session)
+
+    app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.panel = panel
+
+    # 两组静态资源都已准备好时，CSP 不再允许 CDN。
+    # 此处只检查资源，不执行下载；页面优先使用 /vendor。
+    vendored = monaco_ready() and design_ready()
+    cdn = "" if vendored else f" {CDN}"
+    csp = (
+        f"default-src 'self'; script-src 'self' 'unsafe-inline'{cdn}; "
+        f"style-src 'self' 'unsafe-inline'{cdn}; font-src 'self'{cdn} data:; "
+        f"worker-src blob:; connect-src 'self'{cdn} "
+        f"ws://127.0.0.1:{port} ws://localhost:{port}; frame-ancestors 'none'"
+    )
+
+    # 两组资源分别判断是否挂载，保留原版的独立就绪条件。
+    if monaco_ready():
+        app.mount("/vendor/monaco", StaticFiles(directory=monaco_dir()), name="monaco")
+    if design_ready():
+        app.mount("/vendor/design", StaticFiles(directory=design_dir()), name="design")
+
+    # 只公开这两项品牌资源，不将整个静态目录或工作区暴露为可浏览目录。
+    @app.get("/logo.svg", include_in_schema=False)
+    async def logo() -> Response:
+        return FileResponse(STATIC / "logo.svg", media_type="image/svg+xml")
+
+    @app.get("/favicon.ico", include_in_schema=False)
+    async def favicon() -> Response:
+        return FileResponse(STATIC / "app-icon.ico", media_type="image/x-icon")
+
+    @app.api_route("/", methods=["GET", "HEAD"])
+    async def index() -> Response:
+        # HEAD仅返回静态文件版本元信息，供前端轮询；不读取或重启Session。
+        # GET继续返回完整页面，原Host校验、缓存策略和安全响应头保持。
+        return FileResponse(
+            STATIC / "index.html",
+            headers={
+                "Cache-Control": "no-store",
+                "Content-Security-Policy": csp,
+                "Referrer-Policy": "no-referrer",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
+    @app.websocket("/ws")
+    async def socket(websocket: WebSocket) -> None:
+        origin = websocket.headers.get("origin")
+        offered = websocket.query_params.get("token", "")
+
+        # Origin 存在时必须属于本地页面；无论是否存在 Origin，都校验令牌。
+        # 使用 compare_digest 比较字节内容，保持原版校验方式。
+        if (origin is not None and origin not in origins) or not hmac.compare_digest(
+            offered.encode(), token.encode()
+        ):
+            await websocket.close(POLICY_VIOLATION)
+            return
+
+        await websocket.accept()
+
+        # 每条浏览器连接拥有自己的发送队列。
+        # 先排入当前全部标签状态，再登记为后续广播的接收者。
+        queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        for payload in panel.snapshot():
+            queue.put_nowait(payload)
+        panel.clients.add(queue)
+
+        async def pump() -> None:
+            # 单独的发送任务持续消费队列，将消息转换为 JSON 发给页面。
+            while True:
+                await websocket.send_json(await queue.get())
+
+        sender = asyncio.create_task(pump())
+        try:
+            # 当前协程负责接收页面请求。
+            # 只分发 JSON 对象，其他 JSON 类型按原版直接忽略。
+            while True:
+                message = await websocket.receive_json()
+                if isinstance(message, dict):
+                    await panel.handle(message, queue)
+        except (WebSocketDisconnect, ValueError):
+            # 连接断开或接收/处理过程中出现 ValueError 时结束接收循环。
+            pass
+        finally:
+            # 清理本连接的广播队列和发送任务，不在此关闭标签或会话。
+            panel.clients.discard(queue)
+            sender.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await sender
+
+    # Host 校验位于中间件层，独立于 WebSocket 的 Origin 和令牌校验。
+    hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+    app.add_middleware(HostGuard, allowed_hosts=hosts)
+    return app
+
+
+def new_token() -> str:
+    # 用 24 字节随机数据生成适合放入 URL 的访问令牌。
+    return secrets.token_urlsafe(24)
+
+
+def app_window_command(url: str) -> list[str] | None:
+    """选择桌面外壳或浏览器窗口；页面仍连接同一个本地 Web 服务。"""
+    if os.name == "nt":
+        # 用户授权的桌面展示入口；未安装可选依赖时保留原浏览器回退。
+        if importlib.util.find_spec("webview") is not None:
+            return [sys.executable, "-m", "mo_harness.interfaces.web.desktop", url]
+        # Windows 按原版顺序查找 Edge 和 Chrome 的安装位置。
+        for variable, relative in (
+            ("ProgramFiles(x86)", "Microsoft/Edge/Application/msedge.exe"),
+            ("ProgramFiles", "Microsoft/Edge/Application/msedge.exe"),
+            ("ProgramFiles", "Google/Chrome/Application/chrome.exe"),
+            ("LOCALAPPDATA", "Google/Chrome/Application/chrome.exe"),
+        ):
+            directory = os.environ.get(variable)
+            candidate = Path(directory) / relative if directory else None
+            if candidate and candidate.is_file():
+                return [str(candidate), f"--app={url}"]
+
+    # 再从 PATH 查找支持 --app 参数的浏览器。
+    for name in ("chromium", "chromium-browser", "google-chrome", "brave-browser"):
+        if shutil.which(name):
+            return [name, f"--app={url}"]
+
+    # 存在 Flatpak 时查询已安装应用，并按原版顺序选择浏览器。
+    if shutil.which("flatpak"):
+        listed = subprocess.run(
+            ["flatpak", "list", "--app", "--columns=application"],
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout.split()
+        for app_id in ("com.google.Chrome", "org.chromium.Chromium", "com.brave.Browser"):
+            if app_id in listed:
+                return ["flatpak", "run", app_id, f"--app={url}"]
+
+    # 找不到上述浏览器时，尝试系统默认打开方式；
+    # 该回退不保证独立应用窗口。
+    if shutil.which("xdg-open"):
+        return ["xdg-open", url]
+    return None
+
+
+async def serve(
+    session: Session, models: dict[str, ModelSpec], port: int, open_window: bool = False
+) -> None:
+    # 仅进入 Web 服务入口时才导入 uvicorn，保留原版的延迟导入。
+    import uvicorn
+
+    token = new_token()
+    app = create_app(session, models, token, port)
+
+    # create_app 负责装配应用，uvicorn 才负责监听本地端口。
+    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", ws="websockets")
+
+    # 页面从 URL 片段读取令牌，建立 WebSocket 时再把它放入查询参数。
+    url = f"http://127.0.0.1:{port}/#token={token}"
+    print(f"AgentForge Harness 本地界面：{url}")
+    print("此地址包含本次启动的访问凭证。按 Ctrl-C 结束服务。")
+    server = uvicorn.Server(config)
+
+    if open_window:
+        # 只有调用方要求打开窗口时，才查找并启动浏览器。
+        command = app_window_command(url)
+
+        async def show() -> None:
+            # 等待服务报告已经启动，再打开页面。
+            while not server.started:
+                await asyncio.sleep(0.05)
+
+            if command is None:
+                if os.name == "nt":
+                    # Windows 找不到指定浏览器时，交给系统默认程序。
+                    os.startfile(url)
+                    return
+                print("未找到可自动打开的浏览器，请手动访问上方地址")
+                return
+
+            # 浏览器使用独立进程，标准输入输出不接入当前终端。
+            subprocess.Popen(  # noqa: S603
+                command,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+
+        opener = asyncio.create_task(show())
+        await server.serve()
+
+        # 保留原版顺序：服务正常返回后取消打开窗口的任务。
+        opener.cancel()
+        return
+
+    await server.serve()
