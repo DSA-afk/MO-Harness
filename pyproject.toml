@@ -1,0 +1,45 @@
+[build-system]
+requires = ["setuptools>=77.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mo-harness"
+version = "0.1.0"
+description = "MO-Harness behavior-preserving AgentForge Harness reimplementation"
+requires-python = ">=3.12"
+license = "MIT"
+dependencies = [
+    "httpx>=0.27",
+]
+
+[project.scripts]
+# 安装时将命令名绑定到“模块:函数”；三个入口分别负责主界面、Jev 和推理评测。
+# 这里只声明入口，参数解析和退出码仍由各模块的 main 处理。
+mo-harness = "mo_harness.interfaces.cli:main"
+mo-harness-jev = "mo_harness.extensions.jev:main"
+mo-harness-eval = "mo_harness.evaluation.reason_eval:main"
+
+[project.optional-dependencies]
+web = ["fastapi>=0.110", "uvicorn>=0.29", "websockets>=12"]
+# Windows 可选桌面外壳；普通浏览器模式无需安装，现有业务依赖不变。
+desktop = ["pywebview==6.2.1; sys_platform == 'win32'"]
+dev = ["pytest>=8.0", "ruff>=0.15", "fastapi>=0.110", "uvicorn>=0.29", "websockets>=12"]
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["mo_harness*"]
+
+[tool.setuptools.package-data]
+# 路径相对 mo_harness 包目录，即 src/mo_harness，不再重复写 src 前缀。
+# 保留冻结原版的三组资源范围，只按模块分层调整所在目录。
+mo_harness = [
+    "interfaces/web/static/*",          # Web 页面及同目录静态资源
+    "extensions/playbooks/*/SKILL.md",  # 各内置剧本的正文与元数据
+    "extensions/builtin_agents/*.md",  # 内置 Agent 提示词
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

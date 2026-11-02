@@ -1,0 +1,25 @@
+# load_settings 先创建 Settings 默认对象，
+# 再用本文件提供的字段覆盖默认值；未列出的字段继续使用默认值。
+# 本文件同样从 AGENTFORGE_HARNESS_CONFIG 指定的目录读取。
+
+# 普通 CLI 未指定 --model 时，使用模型注册表中的这个 ID。
+default_model = "deepseek-v4.1-flash-1017"
+
+# 使用既有 default 权限模式。
+permission_mode = "default"
+
+# 使用既有 auto 沙箱选择与降级逻辑，不改变平台判断。
+sandbox = "auto"
+
+# 允许装配 MCP；CLI 的 --no-mcp 仍可禁用它。
+mcp_enabled = true
+
+# 单轮 Session 主循环最多请求模型 30 次，不包含摘要请求。
+max_requests_per_turn = 30
+
+# 达到上下文压缩条件时，允许 Session 自动压缩历史。
+auto_compact = true
+
+# 工具返回正文的打包阈值，单位是字符，不是 Token。
+# 超过阈值后的保存和后续请求展示方式由既有打包逻辑处理。
+observation_pack_limit = 10240

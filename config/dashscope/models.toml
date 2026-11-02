@@ -1,0 +1,35 @@
+# 原版说明：阿里云百炼北京标准 API，不是 Coding Plan。
+# 原版文档链接，仅保留引用：
+# https://www.alibabacloud.com/help/zh/model-studio/model-calling-in-sub-workspace
+#
+# 当 AGENTFORGE_HARNESS_CONFIG 指向本目录时，
+# load_models 会先读取项目根模型表，再读取本文件并合并条目。
+# 本文件只保存模型配置和密钥变量名，不保存真实密钥。
+
+[models."deepseek-v4.1-flash-1017"]
+base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+key_env = "DASHSCOPE_API_KEY"
+family = "deepseek"
+
+# 原版采用的本地上下文上限与压缩软预算，保持原值。
+context_window = 131072
+soft_budget = 90000
+
+# 空字符串表示 Provider 不通过 thinking_field 自动添加启用思考的字段。
+# 下方 extra_body 再明确传入 enable_thinking = false。
+thinking_field = ""
+
+# 保留原版请求行为：false 时不自动添加 parallel_tool_calls = true。
+# 它并不等同于向服务端显式发送 parallel_tool_calls = false。
+parallel_tool_calls = false
+
+# 这些字段最后合入请求体；此处关闭思考，并设置输出 Token 上限。
+extra_body = { enable_thinking = false, max_tokens = 4096 }
+
+# critic 子代理使用的模型：与撰写者（qwen 家族）不同家族，降低共享盲点。
+# base_url 和 key_env 继承项目根 models.toml 的 [defaults]
+# （阿里云端点 + AGENTFORGE_HARNESS_API_KEY）；如走其他端点请显式覆盖这两项。
+[models."deepseek-v4-flash-0731"]
+base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+key_env = "DASHSCOPE_API_KEY"
+family = "deepseek"

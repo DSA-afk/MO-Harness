@@ -1,0 +1,55 @@
+.venv/
+.local/
+.idea/
+.vscode/
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+build/
+dist/
+secrets.env
+*.jsonl
+spike/out/
+evals/out/
+
+# 本机开发工具与界面检查产物；保留项目自身的协作 Skill。
+.agents/skills/*
+!.agents/skills/mo-harness-development/
+.codex/
+.impeccable/
+.playwright-mcp/
+/nul
+
+# 私人环境配置、凭据与运行日志。
+.env
+.env.*
+!.env.example
+!.env.sample
+*.log
+*.pem
+*.key
+*.p12
+*.pfx
+
+# 本机开发工具与界面检查产物；保留项目自身的协作 Skill。
+.agents/skills/*
+!.agents/skills/mo-harness-development/
+.codex/
+.impeccable/
+.playwright-mcp/
+/nul
+
+# 私人环境配置、凭据与运行日志。
+.env
+.env.*
+!.env.example
+!.env.sample
+*.log
+*.pem
+*.key
+*.p12
+*.pfx
