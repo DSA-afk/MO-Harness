@@ -1,6 +1,6 @@
 # MO-Harness
 
-MO-Harness 是 AI Agent 开发与执行工作台，也用于用户亲自学习 Agent 工程、审查实现并形成可复核的项目成果。
+MO-Harness 是面向开发者的 AI Agent 执行框架与本地工作台，整合模型对话、工具调用、子智能体协作和外部服务接入，提供终端、Web 与 Windows 桌面交互界面。
 
 ## Users and core work
 

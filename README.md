@@ -1,118 +1,129 @@
 # MO-Harness
 
-MO-Harness 是用于学习 Agent 工程的 Python 项目。V1 以冻结的 AgentForge Harness 源码为依据，按职责调整目录、导入、命令入口和资源定位，并按既定规则中文化框架提示与说明；保留原有逻辑、协议、默认值和异常边界。
+MO-Harness 是面向开发者的 AI Agent 执行框架与本地工作台，将模型对话、工具调用、子智能体协作和外部服务接入整合到同一套任务执行流程中，提供终端、Web 和 Windows 桌面交互界面。
 
-**V1 的确认依据是源码对照，不是运行验收。** 当前流程不运行测试、评测、导入冒烟、安装、构建或真实服务。源码和配置存在，不代表模型接口、浏览器交互、平台兼容性或安装包已经验证。各阶段的真实状态以[进度目录](docs/progress/README.md)中编号最大的记录为准。
+通过自然语言发起任务，Agent 可以读取与编辑项目文件、执行命令、搜索信息、拆分子任务，并在交互界面中展示回复、工具输入输出和需要确认的操作。适用于代码仓库分析、开发辅助、文件处理和多步骤任务执行。
 
-- [项目文档入口](docs/README.md)：版本设计、阶段和决定。
-- [Windows 启动说明](LOCAL_START.md)：启动脚本、参数与密钥处理。
-- [协作规则](AGENTS.md)：源码分工、冻结对照及接续方式。
-- [冻结清单](docs/baseline/manifest.json)：参考文件、独立快照位置与哈希。
+## 主要功能
 
-## 源码范围与调用链
-
-终端和 Web 接收输入后进入同一个 `Session`。主循环组织上下文和模型请求，处理工具调用、权限与 Hook，再记录消息和事件；不同界面消费这些事件并展示结果。
-
-```text
-CLI / 终端 / Web
-    → Session.send
-    → 上下文组装与 Provider 流式请求
-    → 工具调用、权限、Hook 与结果回传
-    → 消息、事件、转录与界面输出
-```
-
-| 源码目录 | 职责 |
+| 功能 | 说明 |
 | --- | --- |
-| `src/mo_harness/core/` | 消息、事件和流式响应组装 |
-| `src/mo_harness/runtime/` | 完整 Session 主循环、取消、压缩及子任务协调 |
-| `src/mo_harness/providers/` | OpenAI 兼容请求与流式响应转换 |
-| `src/mo_harness/context/` | 上下文预算、提示词组装与工具结果打包 |
-| `src/mo_harness/security/` | 工具权限、审批相关规则、Hook 和沙箱 |
-| `src/mo_harness/storage/` | JSONL 转录与恢复读取 |
-| `src/mo_harness/tools/` | 文件、Shell、计划、搜索、Web 和 Judge 等工具 |
-| `src/mo_harness/extensions/` | Agent、Skill、MCP、Jev 及内置资源 |
-| `src/mo_harness/interfaces/` | CLI、终端、Web 服务、静态页面与文件预览 |
-| `src/mo_harness/evaluation/` | 冻结原版的单轮、无工具推理评测 |
+| 多模型接入 | 通过 OpenAI 兼容接口连接模型，按模型配置服务地址、密钥环境变量、上下文窗口及请求参数，支持流式响应。 |
+| 文件与命令工具 | 提供文件读取、写入、编辑、目录匹配、内容搜索和 Bash 命令执行，围绕当前项目完成操作。 |
+| 网络与任务工具 | 提供网页读取、网络搜索、待办列表、计划确认和第二意见工具。 |
+| 子智能体协作 | 通过 Task 派发子任务；子智能体拥有独立上下文，可配置模型、提示词和工具范围，最终结果返回主会话。 |
+| MCP 扩展 | 接入 stdio 与 HTTP MCP 服务，发现外部工具，并通过 ToolSearch 按需加载工具定义。 |
+| 上下文管理 | 跟踪上下文用量，支持手动与自动压缩历史，对较长工具结果进行打包处理。 |
+| 会话记录与接续 | 保存 JSONL 会话转录，通过会话 ID 或最近会话入口加载历史，继续对话。 |
+| 权限与执行控制 | 提供工具权限模式、操作审批、路径拒绝规则及 Hook 扩展，在执行过程中处理授权与拦截。 |
+| 可视化工作台 | 查看流式回复、模型返回的思考内容、工具详情、任务计划、文件与差异；支持主会话与子智能体过程查看。 |
 
-Jev 是针对类型化问题提供第二意见并记录结果的独立模块。推理评测比较 `bare`、`playbooks`、`critic` 三种分支，使用关键词或模型裁判评分；它不等同于 V3 的完整 Agent 轨迹评测、策略优化或递归改进。
+## 交互方式
 
-## 环境与使用入口
+- **终端交互**：在项目目录中启动对话，切换模型与权限模式，执行任务或接续历史会话。
+- **命令行调用**：通过 `-p` 执行单次任务，支持从标准输入读取提示词，便于脚本集成。
+- **Web 工作台**：在本地浏览器中管理会话，查看工具调用、审批、文件与任务过程，支持深浅主题和回复复制。
+- **Windows 桌面窗口**：安装可选桌面依赖后，通过 WebView2 打开同一工作台，提供独立窗口与原生窗口操作。
 
-工程配置要求 Python 3.12+。Web 依赖放在 `web` 可选依赖组；Windows 启动器还要求 Git Bash。Linux 文件系统隔离依赖对应平台和工具，不能从 Windows 的 `sandbox = "auto"` 推断隔离已生效。
+## 快速开始
 
-以下命令仅说明使用方式，本阶段没有执行。Windows 环境准备的示例为：
+需要 Python 3.12+。Windows 启动器还需要 Git for Windows 提供的 Git Bash。
+
+### 安装与启动
 
 ```powershell
+git clone https://github.com/DSA-afk/MO-Harness.git
+cd MO-Harness
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[web]"
+.\start.cmd
 ```
 
-准备好环境后，可通过根目录 `start.cmd` 使用 DashScope 配置。首次需要密钥时，脚本以隐藏输入接收，并按冻结逻辑使用 Windows DPAPI 保存；已有 `DASHSCOPE_API_KEY` 环境变量优先。具体选项见[本机启动说明](LOCAL_START.md)。当前 V1 也不执行 `start.cmd -Check`，因为它会修改进程环境并运行导入检查。
+如需 Windows 桌面窗口，将安装命令中的 `.[web]` 改为 `.[web,desktop]`，并确保系统具备 WebView2 Runtime。未安装桌面依赖时，启动器使用浏览器打开工作台。
 
-安装工具按 [pyproject.toml](pyproject.toml) 注册三个命令：
+启动器使用 `config/dashscope/` 下的模型与行为配置。优先读取 `DASHSCOPE_API_KEY` 环境变量；未配置时，通过隐藏输入接收密钥，并使用 Windows DPAPI 保存到本地。默认模型以 `config/dashscope/settings.toml` 为准。
 
-| 命令 | 模块入口 | 用途 |
-| --- | --- | --- |
-| `mo-harness` | `mo_harness.interfaces.cli:main` | 终端、无界面执行、Web 与会话恢复 |
-| `mo-harness-jev` | `mo_harness.extensions.jev:main` | `ask` 提问、`outcome` 登记真实结果、`report` 汇总 |
-| `mo-harness-eval` | `mo_harness.evaluation.reason_eval:main` | 推理评测、续跑及结果比较 |
+可通过 `start.cmd -Port 8766` 指定端口，或用 `start.cmd -NoBrowser` 仅启动服务。服务默认监听 `127.0.0.1`；手动打开时使用终端打印的完整地址，在终端按 `Ctrl+C` 停止服务。更多参数见 [Windows 启动说明](LOCAL_START.md)。
 
-例如，安装后的命令用法为：
+### 命令行使用
+
+激活虚拟环境，并配置好模型、行为设置及对应的密钥环境变量后，可直接调用：
+
+```powershell
+# 交互式终端
+mo-harness
+
+# 执行一次任务
+mo-harness -p "阅读当前项目，概括主要模块及其调用关系"
+
+# 接续当前目录最近的会话
+mo-harness --resume last
+
+# 启动 Web 界面并打开窗口
+mo-harness --open
+
+# 指定项目目录
+mo-harness --cwd D:/path/to/project
+```
+
+`--model` 指定模型注册表中的模型 ID，`--mode` 选择权限模式，`--agent` 配合 `-p` 运行指定子智能体。Windows 启动器设置的配置路径与密钥只作用于其进程；单独运行 CLI 时需在当前终端配置相应环境。
+
+## 配置与扩展
+
+| 入口 | 用途 |
+| --- | --- |
+| [models.toml](models.toml) | 模型注册表，配置兼容接口地址、密钥环境变量、上下文与请求选项。 |
+| [config/dashscope/](config/dashscope/) | Windows 启动器使用的模型覆盖配置与运行设置。 |
+| [.claude/agents/](.claude/agents/) | 项目级子智能体定义，配置提示词、模型与工具范围。 |
+| [内置 Skills](src/mo_harness/extensions/playbooks/) | 以 `SKILL.md` 组织可复用的任务指导与推理剧本。 |
+| [MCP 接入](src/mo_harness/extensions/mcp_client.py) | 外部 MCP 服务配置加载、连接与工具接入。 |
+| [Hook 扩展](src/mo_harness/security/hooks.py) | 在会话、工具调用和上下文压缩等生命周期节点执行扩展逻辑。 |
+
+模型配置先加载仓库根目录的 `models.toml`，再由配置目录中的同名文件补充或覆盖。密钥通过模型的 `key_env` 指定环境变量，也可由配置目录中的 `secrets.env` 提供；环境变量优先。
+
+| 环境变量 | 用途 |
+| --- | --- |
+| `AGENTFORGE_HARNESS_CONFIG` | 指定模型覆盖、行为设置及秘密配置所在目录。 |
+| `AGENTFORGE_WORKSPACE` | 指定工作区根目录。 |
+| `AGENTFORGE_SESSIONS_DIR` | 指定会话转录保存目录。 |
+
+上述变量名保留现有兼容约定。Windows 启动器默认关闭外部 MCP 与 Hook 加载，可通过 `-EnableMcp`、`-EnableHooks` 分别启用。
+
+## 执行流程与模块
 
 ```text
-mo-harness --model qwen3.8-max
-mo-harness --model qwen3.8-max --web
-mo-harness --model qwen3.8-max --resume last
-mo-harness-jev report
-mo-harness-eval --model qwen3.8-max --arms bare,playbooks --limit 5
+终端 / Web / 桌面工作台
+    → Session 组织上下文与模型请求
+    → 模型返回文本或工具调用
+    → Hook、权限检查与必要审批
+    → 内置工具 / 子智能体 / MCP 服务
+    → 结果回传模型，记录事件与会话转录
 ```
 
-示例模型 ID 来自冻结配置，不代表当前厂商服务或账户已确认可用。命令尚未通过安装后执行验证；直接调用 Python 模块时也需要相应环境和依赖。
-
-## 配置与资源
-
-模型注册表首先读取根 [models.toml](models.toml)，随后读取配置目录中的同名文件。后者按模型 ID 补充或覆盖字段；模型条目优先于合并后的 `defaults`。`settings.toml` 则在 `Settings` 默认值上覆盖已声明字段。
-
-| 配置项 | 含义 |
+| 目录 | 职责 |
 | --- | --- |
-| `AGENTFORGE_HARNESS_CONFIG` | 覆盖配置目录；默认是用户目录下的 `.config/agentforge-harness` |
-| `AGENTFORGE_WORKSPACE` | 覆盖工作区根目录 |
-| `AGENTFORGE_SESSIONS_DIR` | 覆盖会话数据目录 |
-| 模型的 `key_env` | API Key 所在环境变量的名称，不是密钥值 |
+| `src/mo_harness/core/` | 消息、事件与流式响应组装。 |
+| `src/mo_harness/runtime/` | 会话循环、工具调度、取消、压缩与子任务协调。 |
+| `src/mo_harness/providers/` | OpenAI 兼容接口请求与响应转换。 |
+| `src/mo_harness/context/` | 提示词组装、上下文预算与工具结果打包。 |
+| `src/mo_harness/security/` | 权限、审批规则、Hook 与平台沙箱。 |
+| `src/mo_harness/storage/` | 会话转录保存与历史读取。 |
+| `src/mo_harness/tools/` | 文件、命令、搜索、计划、网络与 Judge 工具。 |
+| `src/mo_harness/extensions/` | 子智能体、Skills、MCP 与 Jev 第二意见模块。 |
+| `src/mo_harness/interfaces/` | CLI、终端、Web、桌面外壳与文件预览。 |
+| `tests/`、`evals/` | 回归测试与推理评测用例。 |
 
-这些环境变量名及原有默认路径属于冻结兼容契约，不随项目名称统一替换。读取模型密钥时，环境变量优先于配置目录中的 `secrets.env`。
+项目还提供 `mo-harness-jev` 用于第二意见与结果记录，`mo-harness-eval` 用于比较 `bare`、`playbooks`、`critic` 三种无工具推理分支。
 
-[DashScope 模型配置](config/dashscope/models.toml)与[行为配置](config/dashscope/settings.toml)由 Windows 启动器通过 `AGENTFORGE_HARNESS_CONFIG` 选中，默认模型为 `qwen-plus`。启动器默认传入 `--no-mcp` 和 `--no-hooks`，需显式使用 `-EnableMcp`、`-EnableHooks` 才允许加载对应外部配置。
+## 开发状态与文档
 
-三类包内资源按迁移后的目录登记打包：
+当前处于 V2 能力完善阶段，持续改进路径权限、Hook 最终输入校验和进程生命周期。已有定向回归与界面验证覆盖具体场景，模型服务、外部 MCP 和平台沙箱需结合实际环境验证；会话历史接续不等同于中断任务的自动恢复。V3 评测与策略改进、V4 治理与可观测性属于后续规划。
 
-- [Web 页面](src/mo_harness/interfaces/web/static/index.html)：位于 `interfaces/web/static/`。
-- 内置剧本：位于 `extensions/playbooks/*/SKILL.md`，由 Skill 加载器及推理评测读取。
-- [评论者提示词](src/mo_harness/extensions/builtin_agents/critic.md)：位于 `extensions/builtin_agents/`。
+- [文档索引](docs/README.md)：架构设计、版本计划与设计决定。
+- [开发进度](docs/progress/README.md)：各模块的实现状态、验证范围与后续工作。
+- [协作规则](AGENTS.md)：开发、审查和验收约定。
+- [界面设计](DESIGN.md)与[产品说明](PRODUCT.md)：工作台交互与视觉规范。
 
-根模型表、DashScope 配置、[评测用例](evals/cases.toml)和启动脚本继续使用源码仓库布局；本阶段没有扩展原版的包内资源范围。资源映射对齐不等同于 wheel 安装后路径已验证。
+## 上游来源
 
-评测用例的题目、陷阱说明、字段、顺序及评分正则均保留冻结数据。中文字段说明与逐条标题是注释，不进入模型输入。评测入口仍要求显式指定 `--model`，不会使用 `settings.toml` 的 `default_model`；默认 `--max-tokens=2000` 会覆盖模型调用配置中的对应上限。
-
-## 版本边界与验证口径
-
-| 版本 | 范围 |
-| --- | --- |
-| [V1](docs/V1-严格复现开发文档.md) | 冻结源码复现、既定分层与自然语言中文化 |
-| [V2](docs/V2-能力完善开发文档.md) | 后续的可恢复任务、调度、安全与交付能力完善 |
-| [V3](docs/V3-Agent评测与受控自我改进开发文档.md) | 后续的 Agent 评测、受控策略优化与有限预算研究实验 |
-| [V4](docs/V4-治理与可观测性开发文档.md) | 后续的上下文与记忆治理、日志、可观测性及运行稳定性 |
-
-V2/V3/V4 文档描述规划，不能据此宣称能力已经实现或实验已运行。完成 V1 源码对照也不会自动切换版本；后续实施需依据阶段记录和用户明确要求。V4 复用 V2 可靠执行和 V3 核心评测，V3-04 研究实验不是前置；已有安全、恢复与验收要求不因新增 V4 后移。
-
-V1 按 [ADR-0007](docs/decisions/ADR-0007-v1-source-comparison-only.md) 只做静态文本、哈希、TOML 和 AST 等源码对照。已有 `tests/`、历史结果及失败记录保留，不新增、修改或执行测试，也不以启动、安装或真实服务替代源码验收。
-
-冻结的 spike 文件用于历史实验参考，其用途与边界登记在 [V1-09](docs/stages/V1-09.md)；不把它们复制为本阶段待运行检查。原版已知限制继续保留，参见 [V1-08](docs/stages/V1-08.md) 和 [V1-09](docs/stages/V1-09.md)。
-
-## 来源与协作
-
-冻结快照纳入了参考仓库当时的修改及行为相关未跟踪文件，不能仅用参考仓库路径或 Git HEAD 代替固定内容。来源与文件哈希见[基线清单](docs/baseline/manifest.json)，选择范围见[基线选择说明](docs/baseline/SELECTION.md)。
-
-新项目根目录暂不创建 `LICENSE`、`NOTICE`，工程配置也不引用这两个不存在的文件；冻结快照中的原许可证和第三方声明继续保留，并随本仓库源码收录于[上游来源与许可声明](docs/UPSTREAM_ATTRIBUTION.md)。相关决定与对外分发边界见 [ADR-0003](docs/decisions/ADR-0003-license-files-deferred.md)。
-
-接续开发时，从 [AGENTS.md](AGENTS.md)、[进度规则](docs/progress/README.md)、最新进度、阶段文档和实际文件开始。文档、聊天中提供的代码以及旧验证摘要均不能代替本轮实际源码核对。
+项目基于 AgentForge Harness 的冻结源码演进，包含目录分层、中文交互、工作台界面与执行能力改进。来源文件与哈希见[基线清单](docs/baseline/manifest.json)，上游版权及 MIT 许可文本见[上游来源与许可声明](docs/UPSTREAM_ATTRIBUTION.md)。
