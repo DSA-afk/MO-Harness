@@ -331,15 +331,23 @@ def test_real_cancellation_propagates_after_parent_and_child_cleanup(tmp_path, m
 
 @pytest.mark.parametrize("returncode,kill_error", [(0, None), (None, None), (None, ProcessLookupError()), (None, PermissionError())])
 def test_windows_cleanup_uses_taskkill_then_fallback_and_always_waits(monkeypatch, returncode, kill_error):
-    process = SimpleNamespace(pid=43210, returncode=returncode, kill=Mock(side_effect=kill_error), wait=AsyncMock())
-    killer = SimpleNamespace(wait=AsyncMock())
+    process = SimpleNamespace(pid=43210, returncode=None, kill=Mock(side_effect=kill_error), wait=AsyncMock())
+
+    async def tree_attempted():
+        # 从存活主进程开始，模拟 taskkill 完成后主进程是否仍需兜底终止。
+        process.returncode = returncode
+        return 0
+
+    killer = SimpleNamespace(wait=AsyncMock(side_effect=tree_attempted))
     spawn = AsyncMock(return_value=killer)
     monkeypatch.setattr(sandbox, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(sandbox.subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
     monkeypatch.setattr(sandbox.asyncio, "create_subprocess_exec", spawn)
     asyncio.run(sandbox._kill_group(process))
     spawn.assert_awaited_once_with(
         "taskkill", "/PID", "43210", "/T", "/F",
         stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+        creationflags=subprocess.CREATE_NO_WINDOW,
     )
     killer.wait.assert_awaited_once_with()
     assert process.kill.call_count == (1 if returncode is None else 0)
@@ -356,8 +364,9 @@ def test_posix_cleanup_preserves_signal_order_and_bounded_waits(monkeypatch, wai
     process = SimpleNamespace(pid=43210, wait=AsyncMock(side_effect=wait_effects))
     killpg = Mock(side_effect=signal_error)
     monkeypatch.setattr(sandbox, "os", SimpleNamespace(name="posix", killpg=killpg))
+    monkeypatch.setattr(sandbox.processes, "os", sandbox.os)
     # Windows 没有 SIGKILL；仅替换该模块的信号对象，不改主机平台信息。
-    monkeypatch.setattr(sandbox, "signal", SimpleNamespace(SIGTERM=15, SIGKILL=9))
+    monkeypatch.setattr(sandbox.processes, "signal", SimpleNamespace(SIGTERM=15, SIGKILL=9))
     asyncio.run(sandbox._kill_group(process))
     assert killpg.call_args_list == [call(43210, sig) for sig in signals]
     assert process.wait.await_count == len(signals)
