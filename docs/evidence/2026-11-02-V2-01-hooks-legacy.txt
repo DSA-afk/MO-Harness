@@ -1,0 +1,39 @@
+F                                                                        [100%]
+================================== FAILURES ===================================
+___ test_foreground_hooks_run_concurrently_but_merge_in_registration_order ____
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\tasks.py:520: in wait_for
+    return await fut
+           ^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\locks.py:212: in wait
+    await fut
+E   asyncio.exceptions.CancelledError
+
+The above exception was the direct cause of the following exception:
+tests\unit\test_hooks.py:234: in test_foreground_hooks_run_concurrently_but_merge_in_registration_order
+    asyncio.run(scenario())
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:195: in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:118: in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\base_events.py:691: in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+tests\unit\test_hooks.py:223: in scenario
+    outcome = await runner.run("PreToolUse", tool_name="Write", tool_input=inputs, permission_mode="override")
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\mo_harness\security\hooks.py:191: in run
+    result = await job
+             ^^^^^^^^^
+tests\unit\test_hooks.py:212: in run_one
+    await asyncio.wait_for(both_started.wait(), 1)
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\tasks.py:519: in wait_for
+    async with timeouts.timeout(timeout):
+               ^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\timeouts.py:115: in __aexit__
+    raise TimeoutError from exc_val
+E   TimeoutError
+=========================== short test summary info ===========================
+FAILED tests/unit/test_hooks.py::test_foreground_hooks_run_concurrently_but_merge_in_registration_order
+1 failed in 1.26s

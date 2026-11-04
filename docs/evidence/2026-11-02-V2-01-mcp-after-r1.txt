@@ -1,0 +1,22 @@
+...................F....                                                 [100%]
+================================== FAILURES ===================================
+___________ test_manager_close_waits_for_all_servers_before_raising ___________
+tests\v2\test_mcp_lifecycle.py:325: in test_manager_close_waits_for_all_servers_before_raising
+    asyncio.run(scenario())
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:195: in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:118: in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\base_events.py:691: in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+tests\v2\test_mcp_lifecycle.py:321: in scenario
+    assert finished.is_set()
+E   assert False
+E    +  where False = is_set()
+E    +    where is_set = <asyncio.locks.Event object at 0x000002584EBA7FE0 [unset]>.is_set
+=========================== short test summary info ===========================
+FAILED tests/v2/test_mcp_lifecycle.py::test_manager_close_waits_for_all_servers_before_raising
+1 failed, 23 passed in 8.06s

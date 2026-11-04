@@ -1,0 +1,25 @@
+.........F...........                                                    [100%]
+================================== FAILURES ===================================
+_____ test_run_passes_process_options_and_decodes_chunks_after_collection _____
+tests\unit\test_sandbox.py:161: in test_run_passes_process_options_and_decodes_chunks_after_collection
+    asyncio.run(scenario())
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:195: in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:118: in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\base_events.py:691: in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+tests\unit\test_sandbox.py:152: in scenario
+    result = await runner.run("echo ok", tmp_path, 5)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\mo_harness\security\sandbox.py:127: in run
+    process = await processes.start_exec(
+src\mo_harness\security\processes.py:57: in start_exec
+    return await asyncio.create_subprocess_exec(
+E   TypeError: <AsyncMock id='2012752903968'> got multiple values for keyword argument 'start_new_session'
+=========================== short test summary info ===========================
+FAILED tests/unit/test_sandbox.py::test_run_passes_process_options_and_decodes_chunks_after_collection
+1 failed, 20 passed in 0.89s

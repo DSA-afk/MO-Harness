@@ -1,0 +1,63 @@
+FF                                                                       [100%]
+================================== FAILURES ===================================
+_ test_native_windows_timeout_should_return_failure_instead_of_cleanup_attribute_error _
+src\mo_harness\security\hooks.py:241: in _run_one
+    stdout, stderr = await asyncio.wait_for(
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\tasks.py:520: in wait_for
+    return await fut
+           ^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\unittest\mock.py:2291: in _execute_mock_call
+    raise effect
+E   TimeoutError
+
+During handling of the above exception, another exception occurred:
+tests\unit\test_hooks.py:379: in test_native_windows_timeout_should_return_failure_instead_of_cleanup_attribute_error
+    result = asyncio.run(engine(tmp_path)._run_one(registration(), {}))
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:195: in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:118: in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\base_events.py:691: in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+src\mo_harness\security\hooks.py:247: in _run_one
+    _kill(process)
+src\mo_harness\security\hooks.py:271: in _kill
+    os.killpg(process.pid, signal.SIGKILL)
+    ^^^^^^^^^
+E   AttributeError: module 'os' has no attribute 'killpg'. Did you mean: 'kill'?
+__ test_native_windows_cancel_should_propagate_cancelled_error_after_cleanup __
+src\mo_harness\security\hooks.py:241: in _run_one
+    stdout, stderr = await asyncio.wait_for(
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\tasks.py:520: in wait_for
+    return await fut
+           ^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\unittest\mock.py:2291: in _execute_mock_call
+    raise effect
+E   asyncio.exceptions.CancelledError
+
+During handling of the above exception, another exception occurred:
+tests\unit\test_hooks.py:388: in test_native_windows_cancel_should_propagate_cancelled_error_after_cleanup
+    asyncio.run(engine(tmp_path)._run_one(registration(), {}))
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:195: in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:118: in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\base_events.py:691: in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+src\mo_harness\security\hooks.py:256: in _run_one
+    _kill(process)
+src\mo_harness\security\hooks.py:271: in _kill
+    os.killpg(process.pid, signal.SIGKILL)
+    ^^^^^^^^^
+E   AttributeError: module 'os' has no attribute 'killpg'. Did you mean: 'kill'?
+=========================== short test summary info ===========================
+FAILED tests/unit/test_hooks.py::test_native_windows_timeout_should_return_failure_instead_of_cleanup_attribute_error
+FAILED tests/unit/test_hooks.py::test_native_windows_cancel_should_propagate_cancelled_error_after_cleanup
+2 failed in 0.35s

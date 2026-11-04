@@ -1,0 +1,294 @@
+FFFFFFFF.FFF..FF                                                         [100%]
+================================== FAILURES ===================================
+_________ test_write_failure_or_cancel_always_removes_pending[error0] _________
+tests\v2\test_mcp_lifecycle.py:34: in test_write_failure_or_cancel_always_removes_pending
+    asyncio.run(scenario())
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:195: in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:118: in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\base_events.py:691: in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+tests\v2\test_mcp_lifecycle.py:32: in scenario
+    assert conn._pending == {}
+E   assert {1: <Future pending>} == {}
+E     
+E     Left contains 1 more item:
+E     {1: <Future pending>}
+E     Use -v to get more diff
+_________ test_write_failure_or_cancel_always_removes_pending[error1] _________
+tests\v2\test_mcp_lifecycle.py:34: in test_write_failure_or_cancel_always_removes_pending
+    asyncio.run(scenario())
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:195: in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:118: in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\base_events.py:691: in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+tests\v2\test_mcp_lifecycle.py:32: in scenario
+    assert conn._pending == {}
+E   assert {1: <Future pending>} == {}
+E     
+E     Left contains 1 more item:
+E     {1: <Future pending>}
+E     Use -v to get more diff
+_______________ test_request_deadline_also_covers_stalled_write _______________
+tests\v2\test_mcp_lifecycle.py:42: in write
+    await asyncio.Future()
+E   asyncio.exceptions.CancelledError
+
+The above exception was the direct cause of the following exception:
+tests\v2\test_mcp_lifecycle.py:50: in test_request_deadline_also_covers_stalled_write
+    asyncio.run(scenario())
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:195: in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:118: in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\base_events.py:691: in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+tests\v2\test_mcp_lifecycle.py:47: in scenario
+    await asyncio.wait_for(conn.request("tools/call", {}, .01), .3)
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\tasks.py:519: in wait_for
+    async with timeouts.timeout(timeout):
+               ^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\timeouts.py:115: in __aexit__
+    raise TimeoutError from exc_val
+E   TimeoutError
+___________ test_initialize_never_emits_cancel_notification[False] ____________
+tests\v2\test_mcp_lifecycle.py:74: in test_initialize_never_emits_cancel_notification
+    asyncio.run(scenario())
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:195: in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:118: in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\base_events.py:691: in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+tests\v2\test_mcp_lifecycle.py:71: in scenario
+    notify.assert_not_awaited()
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\unittest\mock.py:2429: in assert_not_awaited
+    raise AssertionError(msg)
+E   AssertionError: Expected mock to not have been awaited. Awaited 1 times.
+____________ test_initialize_never_emits_cancel_notification[True] ____________
+tests\v2\test_mcp_lifecycle.py:74: in test_initialize_never_emits_cancel_notification
+    asyncio.run(scenario())
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:195: in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:118: in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\base_events.py:691: in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+tests\v2\test_mcp_lifecycle.py:71: in scenario
+    notify.assert_not_awaited()
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\unittest\mock.py:2429: in assert_not_awaited
+    raise AssertionError(msg)
+E   AssertionError: Expected mock to not have been awaited. Awaited 1 times.
+______ test_notification_timeout_does_not_replace_original_cancellation _______
+src\mo_harness\extensions\mcp_client.py:215: in request
+    message = await asyncio.wait_for(future, timeout)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\tasks.py:520: in wait_for
+    return await fut
+           ^^^^^^^^^
+E   asyncio.exceptions.CancelledError: original
+
+During handling of the above exception, another exception occurred:
+tests\v2\test_mcp_lifecycle.py:95: in test_notification_timeout_does_not_replace_original_cancellation
+    asyncio.run(scenario())
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:195: in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:118: in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\base_events.py:691: in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+tests\v2\test_mcp_lifecycle.py:91: in scenario
+    await task
+src\mo_harness\extensions\mcp_client.py:221: in request
+    await self.notify(
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\unittest\mock.py:2291: in _execute_mock_call
+    raise effect
+E   TimeoutError
+____________ test_cancel_notification_has_its_own_bounded_deadline ____________
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\tasks.py:520: in wait_for
+    return await fut
+           ^^^^^^^^^
+E   asyncio.exceptions.CancelledError
+
+The above exception was the direct cause of the following exception:
+tests\v2\test_mcp_lifecycle.py:110: in bounded
+    return await real_wait_for(awaitable, min(timeout, .01))
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\tasks.py:519: in wait_for
+    async with timeouts.timeout(timeout):
+               ^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\timeouts.py:115: in __aexit__
+    raise TimeoutError from exc_val
+E   TimeoutError
+
+During handling of the above exception, another exception occurred:
+tests\v2\test_mcp_lifecycle.py:106: in notify
+    await asyncio.Future()
+E   asyncio.exceptions.CancelledError
+
+The above exception was the direct cause of the following exception:
+tests\v2\test_mcp_lifecycle.py:119: in test_cancel_notification_has_its_own_bounded_deadline
+    asyncio.run(scenario())
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:195: in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:118: in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\base_events.py:691: in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+tests\v2\test_mcp_lifecycle.py:115: in scenario
+    await real_wait_for(conn.request("tools/call", {}, .01), .3)
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\tasks.py:519: in wait_for
+    async with timeouts.timeout(timeout):
+               ^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\timeouts.py:115: in __aexit__
+    raise TimeoutError from exc_val
+E   TimeoutError
+_____ test_repeated_cancel_waits_for_notification_and_keeps_first_message _____
+tests\v2\test_mcp_lifecycle.py:154: in test_repeated_cancel_waits_for_notification_and_keeps_first_message
+    asyncio.run(scenario())
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:195: in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:118: in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\base_events.py:691: in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+tests\v2\test_mcp_lifecycle.py:143: in scenario
+    assert not task.done()
+E   AssertionError: assert not True
+E    +  where True = <built-in method done of _asyncio.Task object at 0x0000021B1D81F700>()
+E    +    where <built-in method done of _asyncio.Task object at 0x0000021B1D81F700> = <Task cancelled name='Task-26' coro=<StdioConnection.request() done, defined at D:\My\MO-Harness\src\mo_harness\extensions\mcp_client.py:207>>.done
+__________ test_close_finishes_pending_even_when_reader_is_cancelled __________
+tests\v2\test_mcp_lifecycle.py:188: in test_close_finishes_pending_even_when_reader_is_cancelled
+    asyncio.run(scenario())
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:195: in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:118: in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\base_events.py:691: in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+tests\v2\test_mcp_lifecycle.py:184: in scenario
+    assert future.done() and isinstance(future.exception(), mcp.McpError)
+E   assert (False)
+E    +  where False = <built-in method done of _asyncio.Future object at 0x0000021B1D8B2B00>()
+E    +    where <built-in method done of _asyncio.Future object at 0x0000021B1D8B2B00> = <Future pending>.done
+____________ test_close_failure_still_reaps_reader_log_and_pending ____________
+tests\v2\test_mcp_lifecycle.py:212: in test_close_failure_still_reaps_reader_log_and_pending
+    asyncio.run(scenario())
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:195: in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:118: in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\base_events.py:691: in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+tests\v2\test_mcp_lifecycle.py:204: in scenario
+    await conn.close()
+src\mo_harness\extensions\mcp_client.py:249: in close
+    await asyncio.wait_for(process.wait(), 3)
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\tasks.py:520: in wait_for
+    return await fut
+           ^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\unittest\mock.py:2291: in _execute_mock_call
+    raise effect
+E   OSError: wait failed
+_____________ test_handshake_error_is_not_replaced_by_close_error _____________
+tests\v2\test_mcp_lifecycle.py:226: in test_handshake_error_is_not_replaced_by_close_error
+    asyncio.run(scenario())
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:195: in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:118: in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\base_events.py:691: in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+tests\v2\test_mcp_lifecycle.py:221: in scenario
+    with pytest.raises(mcp.McpError, match="handshake failed"):
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   AssertionError: Regex pattern did not match.
+E     Expected regex: 'handshake failed'
+E     Actual message: 'close failed'
+_ test_real_stdio_close_reaps_parent_child_and_local_resources[forced-close] __
+tests\v2\test_mcp_lifecycle.py:354: in test_real_stdio_close_reaps_parent_child_and_local_resources
+    asyncio.run(scenario())
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:195: in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:118: in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\base_events.py:691: in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+tests\v2\test_mcp_lifecycle.py:330: in scenario
+    assert [kernel.WaitForSingleObject(h, 0) for h in handles] == [0, 0]
+E   assert [0, 258] == [0, 0]
+E     
+E     At index 1 diff: 258 != 0
+E     Use -v to get more diff
+_ test_real_stdio_close_reaps_parent_child_and_local_resources[cancel-close] __
+tests\v2\test_mcp_lifecycle.py:354: in test_real_stdio_close_reaps_parent_child_and_local_resources
+    asyncio.run(scenario())
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:195: in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:118: in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\base_events.py:691: in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+tests\v2\test_mcp_lifecycle.py:330: in scenario
+    assert [kernel.WaitForSingleObject(h, 0) for h in handles] == [0, 0]
+E   assert [258, 258] == [0, 0]
+E     
+E     At index 0 diff: 258 != 0
+E     Use -v to get more diff
+=========================== short test summary info ===========================
+FAILED tests/v2/test_mcp_lifecycle.py::test_write_failure_or_cancel_always_removes_pending[error0]
+FAILED tests/v2/test_mcp_lifecycle.py::test_write_failure_or_cancel_always_removes_pending[error1]
+FAILED tests/v2/test_mcp_lifecycle.py::test_request_deadline_also_covers_stalled_write
+FAILED tests/v2/test_mcp_lifecycle.py::test_initialize_never_emits_cancel_notification[False]
+FAILED tests/v2/test_mcp_lifecycle.py::test_initialize_never_emits_cancel_notification[True]
+FAILED tests/v2/test_mcp_lifecycle.py::test_notification_timeout_does_not_replace_original_cancellation
+FAILED tests/v2/test_mcp_lifecycle.py::test_cancel_notification_has_its_own_bounded_deadline
+FAILED tests/v2/test_mcp_lifecycle.py::test_repeated_cancel_waits_for_notification_and_keeps_first_message
+FAILED tests/v2/test_mcp_lifecycle.py::test_close_finishes_pending_even_when_reader_is_cancelled
+FAILED tests/v2/test_mcp_lifecycle.py::test_close_failure_still_reaps_reader_log_and_pending
+FAILED tests/v2/test_mcp_lifecycle.py::test_handshake_error_is_not_replaced_by_close_error
+FAILED tests/v2/test_mcp_lifecycle.py::test_real_stdio_close_reaps_parent_child_and_local_resources[forced-close]
+FAILED tests/v2/test_mcp_lifecycle.py::test_real_stdio_close_reaps_parent_child_and_local_resources[cancel-close]
+13 failed, 3 passed in 9.41s

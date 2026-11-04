@@ -1,0 +1,175 @@
+FFFFFFFFFFF                                                              [100%]
+================================== FAILURES ===================================
+_____ test_taskkill_start_error_keeps_tree_failure_and_reaps_main[error0] _____
+tests\v2\test_shell_process_cleanup.py:37: in test_taskkill_start_error_keeps_tree_failure_and_reaps_main
+    message = asyncio.run(sandbox._kill_group(process))
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:195: in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:118: in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\base_events.py:691: in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+src\mo_harness\security\sandbox.py:164: in _kill_group
+    killer = await asyncio.create_subprocess_exec(
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\unittest\mock.py:2291: in _execute_mock_call
+    raise effect
+E   FileNotFoundError: missing
+_____ test_taskkill_start_error_keeps_tree_failure_and_reaps_main[error1] _____
+tests\v2\test_shell_process_cleanup.py:37: in test_taskkill_start_error_keeps_tree_failure_and_reaps_main
+    message = asyncio.run(sandbox._kill_group(process))
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:195: in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:118: in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\base_events.py:691: in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+src\mo_harness\security\sandbox.py:164: in _kill_group
+    killer = await asyncio.create_subprocess_exec(
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\unittest\mock.py:2291: in _execute_mock_call
+    raise effect
+E   PermissionError: denied
+________ test_taskkill_nonzero_is_not_erased_by_main_process_fallback _________
+tests\v2\test_shell_process_cleanup.py:46: in test_taskkill_nonzero_is_not_erased_by_main_process_fallback
+    assert "taskkill 退出码为 128" in asyncio.run(sandbox._kill_group(process))
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   TypeError: argument of type 'NoneType' is not iterable
+________________ test_exited_main_pid_is_not_sent_to_taskkill _________________
+tests\v2\test_shell_process_cleanup.py:54: in test_exited_main_pid_is_not_sent_to_taskkill
+    assert "主进程已退出" in asyncio.run(sandbox._kill_group(process))
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   TypeError: argument of type 'NoneType' is not iterable
+_______ test_every_windows_wait_is_bounded_even_if_killer_and_main_hang _______
+tests\v2\test_shell_process_cleanup.py:71: in hangs
+    await asyncio.Future()
+E   asyncio.exceptions.CancelledError
+
+The above exception was the direct cause of the following exception:
+tests\v2\test_shell_process_cleanup.py:82: in test_every_windows_wait_is_bounded_even_if_killer_and_main_hang
+    asyncio.run(scenario())
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:195: in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:118: in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\base_events.py:691: in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+tests\v2\test_shell_process_cleanup.py:76: in scenario
+    message = await real_wait_for(sandbox._kill_group(process), .3)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\tasks.py:519: in wait_for
+    async with timeouts.timeout(timeout):
+               ^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\timeouts.py:115: in __aexit__
+    raise TimeoutError from exc_val
+E   TimeoutError
+_________ test_posix_exhausted_escalation_reports_incomplete_cleanup __________
+tests\v2\test_shell_process_cleanup.py:89: in test_posix_exhausted_escalation_reports_incomplete_cleanup
+    assert "主进程回收失败" in asyncio.run(sandbox._kill_group(process))
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   TypeError: argument of type 'NoneType' is not iterable
+___________ test_repeated_cancel_does_not_interrupt_cleanup[False] ____________
+tests\v2\test_shell_process_cleanup.py:138: in test_repeated_cancel_does_not_interrupt_cleanup
+    asyncio.run(scenario())
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:195: in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:118: in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\base_events.py:691: in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+tests\v2\test_shell_process_cleanup.py:126: in scenario
+    assert not task.done()
+E   AssertionError: assert not True
+E    +  where True = <built-in method done of _asyncio.Task object at 0x00000214BBEE3100>()
+E    +    where <built-in method done of _asyncio.Task object at 0x00000214BBEE3100> = <Task cancelled name='Task-20' coro=<Sandbox.run() done, defined at D:\My\MO-Harness\src\mo_harness\security\sandbox.py:118>>.done
+____________ test_repeated_cancel_does_not_interrupt_cleanup[True] ____________
+tests\v2\test_shell_process_cleanup.py:138: in test_repeated_cancel_does_not_interrupt_cleanup
+    asyncio.run(scenario())
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:195: in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:118: in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\base_events.py:691: in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+tests\v2\test_shell_process_cleanup.py:126: in scenario
+    assert not task.done()
+E   AssertionError: assert not True
+E    +  where True = <built-in method done of _asyncio.Task object at 0x00000214BBEE3040>()
+E    +    where <built-in method done of _asyncio.Task object at 0x00000214BBEE3040> = <Task cancelled name='Task-25' coro=<Sandbox.run() done, defined at D:\My\MO-Harness\src\mo_harness\security\sandbox.py:118>>.done
+______ test_cleanup_failure_is_visible_and_output_pump_is_joined[False] _______
+tests\v2\test_shell_process_cleanup.py:163: in test_cleanup_failure_is_visible_and_output_pump_is_joined
+    asyncio.run(scenario())
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:195: in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:118: in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\base_events.py:691: in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+tests\v2\test_shell_process_cleanup.py:158: in scenario
+    with pytest.raises(expected, match="original" if cancelled else "进程清理未完成"):
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   Failed: DID NOT RAISE RuntimeError
+_______ test_cleanup_failure_is_visible_and_output_pump_is_joined[True] _______
+tests\v2\test_shell_process_cleanup.py:163: in test_cleanup_failure_is_visible_and_output_pump_is_joined
+    asyncio.run(scenario())
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:195: in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:118: in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\base_events.py:691: in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+tests\v2\test_shell_process_cleanup.py:160: in scenario
+    assert stopped.is_set()
+E   assert False
+E    +  where False = is_set()
+E    +    where is_set = <asyncio.locks.Event object at 0x00000214BBE362D0 [unset]>.is_set
+_____________ test_cancel_while_draining_output_is_not_swallowed ______________
+tests\v2\test_shell_process_cleanup.py:187: in test_cancel_while_draining_output_is_not_swallowed
+    asyncio.run(scenario())
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:195: in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:118: in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\base_events.py:691: in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+tests\v2\test_shell_process_cleanup.py:183: in scenario
+    with pytest.raises(asyncio.CancelledError, match="drain-cancel"):
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   Failed: DID NOT RAISE CancelledError
+=========================== short test summary info ===========================
+FAILED tests/v2/test_shell_process_cleanup.py::test_taskkill_start_error_keeps_tree_failure_and_reaps_main[error0]
+FAILED tests/v2/test_shell_process_cleanup.py::test_taskkill_start_error_keeps_tree_failure_and_reaps_main[error1]
+FAILED tests/v2/test_shell_process_cleanup.py::test_taskkill_nonzero_is_not_erased_by_main_process_fallback
+FAILED tests/v2/test_shell_process_cleanup.py::test_exited_main_pid_is_not_sent_to_taskkill
+FAILED tests/v2/test_shell_process_cleanup.py::test_every_windows_wait_is_bounded_even_if_killer_and_main_hang
+FAILED tests/v2/test_shell_process_cleanup.py::test_posix_exhausted_escalation_reports_incomplete_cleanup
+FAILED tests/v2/test_shell_process_cleanup.py::test_repeated_cancel_does_not_interrupt_cleanup[False]
+FAILED tests/v2/test_shell_process_cleanup.py::test_repeated_cancel_does_not_interrupt_cleanup[True]
+FAILED tests/v2/test_shell_process_cleanup.py::test_cleanup_failure_is_visible_and_output_pump_is_joined[False]
+FAILED tests/v2/test_shell_process_cleanup.py::test_cleanup_failure_is_visible_and_output_pump_is_joined[True]
+FAILED tests/v2/test_shell_process_cleanup.py::test_cancel_while_draining_output_is_not_swallowed
+11 failed, 2 deselected in 2.13s

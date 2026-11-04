@@ -1,0 +1,113 @@
+.FF..FFFF.....FF...F                                                     [100%]
+================================== FAILURES ===================================
+_______ test_invalid_final_input_is_rejected_before_execution[missing] ________
+tests\v2\test_final_tool_input.py:90: in test_invalid_final_input_is_rejected_before_execution
+    assert tool_boundary[1].calls == []
+E   assert [{}] == []
+E     
+E     Left contains one more item: {}
+E     Use -v to get more diff
+______ test_invalid_final_input_is_rejected_before_execution[wrong-type] ______
+tests\v2\test_final_tool_input.py:90: in test_invalid_final_input_is_rejected_before_execution
+    assert tool_boundary[1].calls == []
+E   AssertionError: assert [{'command': 42}] == []
+E     
+E     Left contains one more item: {'command': 42}
+E     Use -v to get more diff
+_______ test_final_schema_failure_stops_before_permission_and_approval ________
+tests\v2\test_final_tool_input.py:112: in test_final_schema_failure_stops_before_permission_and_approval
+    result = run_with_rewrite(tool_boundary, {"command": 42})
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests\v2\test_final_tool_input.py:74: in run_with_rewrite
+    result = asyncio.run(session._run_one_tool(call, None))
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:195: in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:118: in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\base_events.py:691: in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+src\mo_harness\runtime\loop.py:883: in _run_one_tool
+    decision = self.permissions.decide(name, tool_input, tool.read_only)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\unittest\mock.py:1139: in __call__
+    return self._mock_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\unittest\mock.py:1143: in _mock_call
+    return self._execute_mock_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\unittest\mock.py:1198: in _execute_mock_call
+    raise effect
+E   AssertionError: 非法参数不能进入策略层
+________ test_later_rewrite_requires_new_approval_and_records_versions ________
+tests\v2\test_final_tool_input.py:142: in test_later_rewrite_requires_new_approval_and_records_versions
+    assert result.is_error and not tool.calls
+E   AssertionError: assert (False)
+E    +  where False = ToolResult(content='假工具已记录', is_error=False).is_error
+_______ test_transformations_receive_previous_output_and_keep_versions ________
+tests\v2\test_hook_input_chain.py:35: in test_transformations_receive_previous_output_and_keep_versions
+    assert seen == [{"command": "original"}, {"command": "original/first"}]
+E   AssertionError: assert [{'command': ...: 'original'}] == [{'command': ...ginal/first'}]
+E     
+E     At index 1 diff: {'command': 'original'} != {'command': 'original/first'}
+E     Use -v to get more diff
+_ test_permission_is_bound_to_input_without_weakening_deny_or_ask[allow-None-True-None] _
+tests\v2\test_hook_input_chain.py:59: in test_permission_is_bound_to_input_without_weakening_deny_or_ask
+    assert result.permission == expected
+E   AssertionError: assert 'allow' == None
+E    +  where 'allow' = HookOutcome(blocked=False, reasons=[], context=[], notices=[], updated_input={'command': 'changed'}, permission='allow', permission_reason='first', request_allowed=False, stop_session=False).permission
+______________ test_changing_back_does_not_restore_an_old_allow _______________
+tests\v2\test_hook_input_chain.py:75: in test_changing_back_does_not_restore_an_old_allow
+    assert result.permission is None
+E   AssertionError: assert 'allow' is None
+E    +  where 'allow' = HookOutcome(blocked=False, reasons=[], context=[], notices=[], updated_input={'command': 'original'}, permission='allow', permission_reason='', request_allowed=False, stop_session=False).permission
+______ test_background_receives_its_own_input_snapshot_and_cannot_grant _______
+tests\v2\test_hook_input_chain.py:102: in test_background_receives_its_own_input_snapshot_and_cannot_grant
+    asyncio.run(scenario())
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:195: in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:118: in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\base_events.py:691: in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+tests\v2\test_hook_input_chain.py:97: in scenario
+    assert observed == [{"nested": {"value": "first"}}]
+E   AssertionError: assert [{'nested': {... 'original'}}] == [{'nested': {...e': 'first'}}]
+E     
+E     At index 0 diff: {'nested': {'value': 'original'}} != {'nested': {'value': 'first'}}
+E     Use -v to get more diff
+______________ test_cancellation_does_not_start_later_pre_hooks _______________
+tests\v2\test_hook_input_chain.py:148: in test_cancellation_does_not_start_later_pre_hooks
+    asyncio.run(scenario())
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:195: in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:118: in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\base_events.py:691: in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+tests\v2\test_hook_input_chain.py:146: in scenario
+    assert seen == cancelled == ["first"]
+E   AssertionError: assert ['first', 'second'] == ['first']
+E     
+E     Left contains one more item: 'second'
+E     Use -v to get more diff
+=========================== short test summary info ===========================
+FAILED tests/v2/test_final_tool_input.py::test_invalid_final_input_is_rejected_before_execution[missing]
+FAILED tests/v2/test_final_tool_input.py::test_invalid_final_input_is_rejected_before_execution[wrong-type]
+FAILED tests/v2/test_final_tool_input.py::test_final_schema_failure_stops_before_permission_and_approval
+FAILED tests/v2/test_final_tool_input.py::test_later_rewrite_requires_new_approval_and_records_versions
+FAILED tests/v2/test_hook_input_chain.py::test_transformations_receive_previous_output_and_keep_versions
+FAILED tests/v2/test_hook_input_chain.py::test_permission_is_bound_to_input_without_weakening_deny_or_ask[allow-None-True-None]
+FAILED tests/v2/test_hook_input_chain.py::test_changing_back_does_not_restore_an_old_allow
+FAILED tests/v2/test_hook_input_chain.py::test_background_receives_its_own_input_snapshot_and_cannot_grant
+FAILED tests/v2/test_hook_input_chain.py::test_cancellation_does_not_start_later_pre_hooks
+9 failed, 11 passed in 0.70s
