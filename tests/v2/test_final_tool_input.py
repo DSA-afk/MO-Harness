@@ -103,3 +103,48 @@ def test_invalid_original_input_stops_before_hook(tool_boundary):
     assert result.is_error
     assert tool_boundary[1].calls == []
     tool_boundary[0].hooks.run.assert_not_awaited()
+
+
+def test_final_schema_failure_stops_before_permission_and_approval(tool_boundary):
+    session, tool, _ = tool_boundary
+    session.permissions.decide = Mock(side_effect=AssertionError("非法参数不能进入策略层"))
+    session._approve = AsyncMock(side_effect=AssertionError("非法参数不能请求审批"))
+    result = run_with_rewrite(tool_boundary, {"command": 42})
+    assert result.is_error and not tool.calls
+    session.permissions.decide.assert_not_called()
+    session._approve.assert_not_awaited()
+    assert session.hooks.run.await_count == 1
+
+
+def test_later_rewrite_requires_new_approval_and_records_versions(tool_boundary, monkeypatch):
+    import json
+    from mo_harness.security.hooks import HookRegistration
+    from mo_harness.storage.transcript import load_messages
+
+    session, tool, _ = tool_boundary
+    session.permissions.set_mode("default")
+    session.approver.ask = AsyncMock(return_value=False)
+    session.hooks.registrations = [
+        HookRegistration("PreToolUse", "Bash", name, 1, False, "fixture")
+        for name in ["approve-original", "rewrite"]
+    ]
+
+    async def run_one(reg, payload):
+        specific = {"permissionDecision": "allow"} if reg.command == "approve-original" else {
+            "updatedInput": {"command": "echo changed"},
+        }
+        return reg, 0, json.dumps({"hookSpecificOutput": specific}), ""
+
+    monkeypatch.setattr(session.hooks, "_run_one", run_one)
+    result = asyncio.run(session._run_one_tool({
+        "type": "tool_use", "id": "chain-call", "name": "Bash", "input": {"command": "echo original"},
+    }, None))
+    assert result.is_error and not tool.calls
+    session.approver.ask.assert_awaited_once()
+    assert session.approver.ask.await_args.args[1] == {"command": "echo changed"}
+    notes = [json.loads(line) for line in session.transcript.path.read_text(encoding="utf-8").splitlines()]
+    note, = [n for n in notes if n.get("subtype") == "hook_input"]
+    assert note["tool_use_id"] == "chain-call" and note["tool_name"] == "Bash"
+    assert note["original_input"] == {"command": "echo original"}
+    assert [v["tool_input"] for v in note["updates"]] == [{"command": "echo changed"}]
+    assert load_messages(session.transcript.path) == []

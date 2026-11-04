@@ -45,6 +45,7 @@ from mo_harness.extensions.skills import (
     skills_prompt,
 )
 from mo_harness.providers.client import Provider, ProviderError
+from mo_harness.security import processes
 from mo_harness.security.hooks import HookEngine, load_registrations
 from mo_harness.security.permissions import Permissions, load_extra_deny
 from mo_harness.security.sandbox import Sandbox
@@ -210,6 +211,10 @@ class Session:
             self.transcript.session_id,
             self.transcript.path,
             self.cwd,
+            # 当前模型可能未包含在注入的注册表内；两者的凭证名均不能传给 Hook。
+            secret_env=frozenset(
+                {model.key_env} | {spec.key_env for spec in self.models.values()}
+            ),
         )
         self.hooks.permission_mode = self.permissions.mode
         # 计划、文件列表和进入规划模式前的权限状态分别保存。
@@ -225,6 +230,8 @@ class Session:
         self.tool_search = ToolSearch(self._deferred_tools, self.loaded_tools)
         # 当前尚无执行中的轮次；send()/cancel() 会维护这个任务引用。
         self._turn_task: asyncio.Task[ev.TurnEnded] | None = None
+        self._close_task: asyncio.Task[None] | None = None
+        self._session_end_attempted = False
 
     # ------------------------------------------------------------------ 初始化 ↓
     
@@ -277,6 +284,8 @@ class Session:
 
     async def connect_mcp(self, refresh: bool = False) -> None:
         """列出 MCP 工具（缓存有效时从缓存读取）并注册它们。"""
+        if self._close_task is not None:
+            raise RuntimeError("会话正在关闭或已经关闭")
         if self.mcp is None:
             return
         # 先收集名称再删除旧适配器，避免遍历字典期间直接修改它。
@@ -291,6 +300,9 @@ class Session:
                 )
 
     def set_model(self, model: ModelSpec) -> None:
+        # 切换可接收注册表外的模型；累积名称，避免后续 Hook 再继承旧凭证。
+        # 只更新 Hook 的过滤边界，不改模型注册表、Provider 或其他进程策略。
+        self.hooks.secret_env |= frozenset({model.key_env})
         # 同步计量预算并使提示词缓存失效；保留累计用量和已加载工具状态。
         self.model = model
         self.meter.context_window = model.context_window
@@ -324,10 +336,14 @@ class Session:
         return approved
 
     async def start(self) -> None:
+        if self._close_task is not None:
+            raise RuntimeError("会话正在关闭或已经关闭")
         if self.tool_ctx.sandbox.warning:
             self.bus.emit(ev.Notice("warn", self.tool_ctx.sandbox.warning))
         # 先准备 MCP 工具，再触发 SessionStart；构造函数不执行这些步骤。
         await self.connect_mcp()
+        if self._close_task is not None:
+            raise RuntimeError("会话在启动期间已关闭")
         outcome = await self.hooks.run(
             "SessionStart", source="resume" if self.resumed else "startup"
         )
@@ -337,13 +353,40 @@ class Session:
             self._add(Message("user", reminder("\n\n".join(outcome.context)), is_meta=True))
 
     async def close(self, reason: str = "exit") -> None:
-        # 按 SessionEnd、结果报告、后台 Hook 等待、MCP 关闭的顺序收尾。
-        # 没有新增 finally；未捕获异常仍可能中断后续关闭步骤。
-        outcome = await self.hooks.run("SessionEnd", reason=reason)
-        self._report(outcome, "SessionEnd")
-        await self.hooks.drain()
+        # 首次调用同步建立关闭门禁；并发和重复关闭共享任务，不重复触发 SessionEnd。
+        if self._close_task is not None and self._close_task.done() and (
+            self._close_task.cancelled() or self._close_task.exception() is not None
+        ):
+            self._close_task = None  # 仅重试资源，已经尝试过的结束事件不重放。
+        if self._close_task is None:
+            self.cancel()
+            self._close_task = asyncio.create_task(self._close(reason))
+        await processes.wait_cleanup(self._close_task)
+
+    async def _close(self, reason: str) -> None:
+        steps = [self.hooks.close, lambda: self._retry_startups(final=True)]
         if self.mcp is not None:
-            await self.mcp.close()
+            steps.append(self.mcp.close)
+        # SessionEnd、结果报告或轮次退出失败，都继续尝试所有资源关闭步骤。
+        async with processes.cleanup_on_exit(*steps):
+            turn = self._turn_task
+            if turn is not None:
+                await asyncio.gather(turn, return_exceptions=True)
+            if not self._session_end_attempted:
+                self._session_end_attempted = True
+                outcome = await self.hooks.run("SessionEnd", reason=reason)
+                self._report(outcome, "SessionEnd")
+
+    async def _retry_startups(self, *, final: bool = False) -> None:
+        # 普通重试只处理已放弃启动；final 关闭本会话全部未交付启动。
+        failures = []
+        for owner in (self.tool_ctx.sandbox, self.hooks):
+            failure = await (processes.shutdown_startups(owner) if final else processes.retry_startups(owner))
+            if failure:
+                self.bus.emit(ev.Notice("warn", f"进程启动清理未完成：{failure}"))
+                failures.append(failure)
+        if final and failures:
+            raise RuntimeError("；".join(failures))
 
     # ------------------------------------------------------------- 压缩 ↓
 
@@ -398,6 +441,8 @@ class Session:
 
     async def run_agent(self, name: str, prompt: str) -> ToolResult:
         """运行一个子代理直到其给出最终答案。取消父轮次也会取消子代理。"""
+        if self._close_task is not None:
+            raise RuntimeError("会话正在关闭或已经关闭")
         # TaskTool 会先核对名称；直接调用本方法传入未知名称仍会抛出 KeyError。
         agent = self.agents[name]
         model, note = resolve_model(
@@ -458,7 +503,9 @@ class Session:
         scope = ev.active_subagent.set(run_id)
         try:
             # 直接运行子轮次；其最终结果在下面转换为父会话的工具结果。
-            ended = await child.send(prompt)
+            # 子会话不触发 SessionEnd，也不关闭父会话共享的 MCP。
+            async with processes.cleanup_on_exit(child.hooks.close, lambda: child._retry_startups(final=True)):
+                ended = await child.send(prompt)
         except asyncio.CancelledError:
             self.bus.emit(ev.SubagentFinished(name, "cancelled", len(counted), run_id))
             raise
@@ -468,14 +515,11 @@ class Session:
             self.bus.emit(ev.SubagentFinished(name, "error", len(counted), run_id))
             raise
         finally:
-            # send 返回或抛出异常后，都累计子会话用量并等待后台 Hook。
+            # 子资源已在上面的退出边界收尾；成功、错误和取消都累计实际用量。
             self.meter.total_prompt += child.meter.total_prompt
             self.meter.total_completion += child.meter.total_completion
             self.meter.requests += child.meter.requests
-            try:
-                await child.hooks.drain()
-            finally:
-                ev.active_subagent.reset(scope)
+            ev.active_subagent.reset(scope)
         self.bus.emit(ev.SubagentFinished(name, ended.reason, len(counted), run_id))
         if ended.reason == "cancelled":
             # 子轮次可能把取消转换为结束状态，以便完成清理。
@@ -502,6 +546,8 @@ class Session:
 
     async def send(self, prompt: str) -> ev.TurnEnded:
         """以可取消任务的方式运行一轮。``cancel()`` 可从另一任务停止本轮。"""
+        if self._close_task is not None:
+            raise RuntimeError("会话正在关闭或已经关闭")
         # 保存本轮任务，供界面或父调用链通过 cancel() 请求取消。
         self._turn_task = asyncio.create_task(self._turn(prompt))
         try:
@@ -868,6 +914,13 @@ class Session:
         # 参数初检通过后执行前置 Hook；
         # 先处理拒绝，再采用其重写输入。
         pre = await self.hooks.run("PreToolUse", tool_name=name, tool_input=tool_input)
+        if pre.input_updates:
+            # 将原输入和各次前台重写关联到本次调用；system 记录不加入模型消息。
+            # 即使最终被拒绝或参数无效也保留变换证据，写入异常继续传播。
+            self.transcript.note(
+                "hook_input", "PreToolUse 输入变换", tool_use_id=call["id"],
+                tool_name=name, original_input=tool_input, updates=pre.input_updates,
+            )
         self._report(pre, "PreToolUse")
         if pre.blocked or pre.permission == "deny":
             reason = pre.reason or pre.permission_reason or "未提供原因"
@@ -875,9 +928,14 @@ class Session:
             return ToolResult(f"已被 PreToolUse Hook 拦截：{reason}", True)
 
         if pre.updated_input is not None:
-            # 包括空字典在内都替换；
-            # 原版在重写后不再次调用 tool.check。
+            # 包括空字典在内完整替换；后续校验、权限、审批和执行使用同一份输入。
             tool_input = pre.updated_input
+
+        # Hook 的 allow 不能替代参数合法性；失败时不进入路径策略、审批或工具执行。
+        # 复用工具既有必填项及类型检查，不在这里扩展 JSON Schema 支持范围。
+        problem = tool.check(tool_input)
+        if problem:
+            return ToolResult(f"工具未执行：PreToolUse 后参数无效：{problem}", True)
 
         # 拒绝列表检查最终输入，因此 Hook 重写无法绕过检查。
         decision = self.permissions.decide(name, tool_input, tool.read_only)

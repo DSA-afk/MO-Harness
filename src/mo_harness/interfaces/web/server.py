@@ -50,6 +50,7 @@ from mo_harness.interfaces.web.vendor import (
     monaco_ready,
 )
 from mo_harness.runtime.loop import Session
+from mo_harness.security import processes
 
 # 静态页面仍与 server.py 相邻，随 web 目录一起迁移。
 STATIC = Path(__file__).parent / "static"
@@ -503,6 +504,9 @@ class Panel:
         # 每个浏览器连接对应一个发送队列；标签表保存服务端会话。
         self.clients: set[asyncio.Queue[dict[str, Any]]] = set()
         self.tabs: dict[str, Tab] = {}
+        self._pending_sessions: set[Session] = set()
+        self._closing = False
+        self._shutdown_tasks: dict[bool, asyncio.Task[None]] = {}
         self._numbers = itertools.count(1)
 
         # 这里只创建首个 Tab 并接入事件与审批，不启动 Session。
@@ -518,6 +522,8 @@ class Panel:
         return self.first.session
 
     def add_tab(self, session: Session, label: str = "") -> Tab:
+        if self._closing:
+            raise RuntimeError("面板正在关闭")
         # 编号持续递增，关闭标签后不回收旧编号。
         number = next(self._numbers)
         tab = Tab(self, f"t{number}", session, label or f"会话 {number}")
@@ -548,9 +554,13 @@ class Panel:
 
     def start_turn(self, text: str, reply: asyncio.Queue[dict[str, Any]]) -> None:
         # 保留原版入口：未指定标签的调用交给当前第一个标签。
+        if self._closing:
+            return
         self.first.start_turn(text, reply)
 
     async def handle(self, message: dict[str, Any], reply: asyncio.Queue[dict[str, Any]]) -> None:
+        if self._closing:
+            return
         kind = message.get("type")
 
         if kind == "tab_new":
@@ -576,6 +586,8 @@ class Panel:
             await tab.handle(message, reply)
 
     async def new_tab(self, message: dict[str, Any], reply: asyncio.Queue[dict[str, Any]]) -> None:
+        if self._closing:
+            return
         def refuse(text: str) -> None:
             reply.put_nowait({"type": "Notice", "level": "warn", "text": text})
 
@@ -597,8 +609,16 @@ class Panel:
         # 保留原版顺序：构造并启动 Session 后，再建立 Tab 的事件订阅。
         # 这里只补全绝对路径；由 Session 同时保存入口名称和解析后的执行目录。
         session = self.factory(cwd.absolute(), model)
-        await session.start()
-        tab = self.add_tab(session)
+        # 启动尚未完成的会话也归面板所有；关闭快照不能只包含已有标签。
+        self._pending_sessions.add(session)
+        try:
+            await session.start()
+            tab = self.add_tab(session)
+        except BaseException:
+            async with processes.cleanup_on_exit(lambda: self._close_unattached(session)):
+                raise
+        else:
+            self._pending_sessions.discard(session)
 
         # 同目录只发出提醒，不新增文件锁或禁止并行操作的规则。
         if any(t.session.cwd == tab.session.cwd for t in self.tabs.values() if t is not tab):
@@ -626,33 +646,57 @@ class Panel:
             reply.put_nowait({"type": "Notice", "level": "warn", "text": "请保留至少一个会话"})
             return
 
-        # 先从标签表移除，再等待轮次和审批结束。
+        # 移出标签表前交给待关闭集合；关闭中断／失败也不能丢失资源归属。
+        self._pending_sessions.add(tab.session)
         del self.tabs[tab_id]
-        await tab.shutdown()
-
-        # Session.close 会关闭自身的 MCP；先断开引用以保留共享管理器。
-        tab.session.mcp = None
-        await tab.session.close()
+        async with processes.cleanup_on_exit(lambda: self._close_unattached(tab.session)):
+            await tab.shutdown()
 
         self.broadcast({"type": "TabClosed", "tab": tab_id})
         self.broadcast(self.tabs_payload())
+
+    async def _close_unattached(self, session: Session) -> None:
+        # 失败／移除的标签不能关闭共享 MCP；仅确认成功后移除待关闭记录。
+        session.mcp = None
+        await session.close()
+        self._pending_sessions.discard(session)
 
     def snapshot(self) -> list[dict[str, Any]]:
         """刚连接的页面所需的内容：每个标签页的状态，然后是标签页列表。"""
         return [tab.state() for tab in self.tabs.values()] + [self.tabs_payload()]
 
     async def shutdown(self, close_sessions: bool) -> None:
-        # 使用标签列表快照，按原顺序逐个等待轮次退出。
+        # 先关闭入口；生命周期和服务兜底共享同一次关闭，避免重复触发事件。
+        self._closing = True
+        previous = self._shutdown_tasks.get(close_sessions)
+        if previous is not None and previous.done() and (
+            previous.cancelled() or previous.exception() is not None
+        ):
+            del self._shutdown_tasks[close_sessions]  # 失败后只重试尚未确认的资源。
+        if close_sessions not in self._shutdown_tasks:
+            self._shutdown_tasks[close_sessions] = asyncio.create_task(self._shutdown(close_sessions))
+        await processes.wait_cleanup(self._shutdown_tasks[close_sessions])
+
+    async def _shutdown(self, close_sessions: bool) -> None:
+        steps = []
+        sessions = set()
         for tab in list(self.tabs.values()):
-            await tab.shutdown()
-
+            steps.append(tab.shutdown)
             if close_sessions:
-                # 会话逐个关闭，共享 MCP 留到循环结束后统一关闭。
-                tab.session.mcp = None
-                await tab.session.close()
-
+                sessions.add(tab.session)
+                async def close_session(session: Session = tab.session) -> None:
+                    session.mcp = None
+                    await session.close()
+                steps.append(close_session)
+        if close_sessions:
+            for session in tuple(self._pending_sessions - sessions):
+                async def close_starting(session: Session = session) -> None:
+                    await self._close_unattached(session)
+                steps.append(close_starting)
         if close_sessions and self.mcp is not None:
-            await self.mcp.close()
+            steps.append(self.mcp.close)
+        # 一项失败仍尝试后续会话和共享 MCP，最后传播首个错误／取消。
+        await processes.run_cleanup(*steps)
 
 
 def _sibling_session(template: Session, cwd: Path, model: ModelSpec) -> Session:
@@ -691,16 +735,11 @@ def create_app(
 
     @contextlib.asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-        # 默认由 Web 应用启动初始会话；外部管理会话时跳过这一步。
-        if manage_session:
-            await session.start()
-
-        # 将控制权交给 FastAPI，应用在这里运行。
-        yield
-
-        # 正常进入关闭阶段后，清理标签任务；
-        # 是否同时关闭 Session 和共享 MCP，由 manage_session 决定。
-        await panel.shutdown(close_sessions=manage_session)
+        # 启动失败、服务异常和取消都进入关闭；外部管理的会话仍不代为关闭。
+        async with processes.cleanup_on_exit(lambda: panel.shutdown(close_sessions=manage_session)):
+            if manage_session:
+                await session.start()
+            yield
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.panel = panel
@@ -888,10 +927,13 @@ async def serve(
             )
 
         opener = asyncio.create_task(show())
-        await server.serve()
-
-        # 保留原版顺序：服务正常返回后取消打开窗口的任务。
-        opener.cancel()
+        async def stop_opener() -> None:
+            opener.cancel()
+            await asyncio.gather(opener, return_exceptions=True)
+        async with processes.cleanup_on_exit(stop_opener, lambda: app.state.panel.shutdown(close_sessions=True)):
+            await server.serve()
         return
 
-    await server.serve()
+    # 服务取消可能绕过 ASGI 正常退出；显式兜底仍等待同一面板关闭任务。
+    async with processes.cleanup_on_exit(lambda: app.state.panel.shutdown(close_sessions=True)):
+        await server.serve()

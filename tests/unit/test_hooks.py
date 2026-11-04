@@ -290,7 +290,7 @@ def test_run_one_keeps_default_shell_inherited_environment_and_json_stdin(tmp_pa
     spawn = AsyncMock(return_value=process)
     monkeypatch.setattr(hooks.asyncio, "create_subprocess_shell", spawn)
     parent = {"PATH": "路径", "MODEL_API_KEY": "虚构继承凭证", "CLAUDE_PROJECT_DIR": "旧值"}
-    monkeypatch.setattr(hooks, "os", SimpleNamespace(environ=parent))
+    monkeypatch.setattr(hooks, "os", SimpleNamespace(environ=parent, name=os.name))
     payload = {"prompt": "中文", "hook_event_name": "PreToolUse"}
     result = asyncio.run(engine(tmp_path)._run_one(reg, payload))
     assert result == (reg, 0, "中\ufffd", "stderr\ufffd")
@@ -325,15 +325,15 @@ def test_timeout_and_cancel_call_cleanup_before_return_or_propagation(tmp_path, 
     error = asyncio.CancelledError() if cancelled else TimeoutError()
     process = SimpleNamespace(communicate=AsyncMock(side_effect=error))
     monkeypatch.setattr(hooks.asyncio, "create_subprocess_shell", AsyncMock(return_value=process))
-    kill = Mock()
-    monkeypatch.setattr(hooks, "_kill", kill)
+    kill = AsyncMock(return_value="")
+    monkeypatch.setattr(hooks, "_cleanup", kill)
     reg = registration(timeout=2.5)
     if cancelled:
         with pytest.raises(asyncio.CancelledError):
             asyncio.run(engine(tmp_path)._run_one(reg, {}))
     else:
         assert asyncio.run(engine(tmp_path)._run_one(reg, {})) == (reg, None, "", "运行超时，已等待 2 秒")
-    kill.assert_called_once_with(process)
+    kill.assert_awaited_once_with(process)
 
 
 def test_real_async_deadline_cancels_pending_communicate_before_cleanup(tmp_path, monkeypatch):
@@ -348,12 +348,12 @@ def test_real_async_deadline_cancels_pending_communicate_before_cleanup(tmp_path
 
         process = SimpleNamespace(communicate=communicate)
         monkeypatch.setattr(hooks.asyncio, "create_subprocess_shell", AsyncMock(return_value=process))
-        kill = Mock()
-        monkeypatch.setattr(hooks, "_kill", kill)
+        kill = AsyncMock(return_value="")
+        monkeypatch.setattr(hooks, "_cleanup", kill)
         reg = registration(timeout=0.01)
         result = await asyncio.wait_for(engine(tmp_path)._run_one(reg, {}), 1)
         assert result[1] is None and cancelled.is_set()
-        kill.assert_called_once_with(process)
+        kill.assert_awaited_once_with(process)
 
     asyncio.run(scenario())
 
@@ -361,7 +361,7 @@ def test_real_async_deadline_cancels_pending_communicate_before_cleanup(tmp_path
 @pytest.mark.parametrize("error", [None, ProcessLookupError(), PermissionError(), OSError("其他系统错误")])
 def test_posix_kill_group_only_suppresses_original_exception_types(monkeypatch, error):
     killpg = Mock(side_effect=error)
-    monkeypatch.setattr(hooks, "os", SimpleNamespace(killpg=killpg))
+    monkeypatch.setattr(hooks.processes, "os", SimpleNamespace(killpg=killpg))
     monkeypatch.setattr(hooks, "signal", SimpleNamespace(SIGKILL=9))
     if type(error) is OSError:
         with pytest.raises(OSError, match="其他系统错误"):
@@ -374,18 +374,29 @@ def test_posix_kill_group_only_suppresses_original_exception_types(monkeypatch, 
 @pytest.mark.skipif(os.name != "nt", reason="此回归专门验证 Windows 原生清理分支")
 def test_native_windows_timeout_should_return_failure_instead_of_cleanup_attribute_error(tmp_path, monkeypatch):
     # 不替换 _kill，不将 AttributeError 改为成功预期，不创建真实待杀进程。
-    process = SimpleNamespace(pid=12345, communicate=AsyncMock(side_effect=TimeoutError()))
+    process = SimpleNamespace(pid=12345, returncode=None, kill=Mock(),
+                              communicate=AsyncMock(side_effect=[TimeoutError(), (b"", b"")]),
+                              wait=AsyncMock(return_value=1))
+    # 虚构 PID 只用于参数断言，绝不能交给真实 taskkill。
+    killer = SimpleNamespace(wait=AsyncMock(return_value=0))
+    monkeypatch.setattr(hooks.asyncio, "create_subprocess_exec", AsyncMock(return_value=killer))
     monkeypatch.setattr(hooks.asyncio, "create_subprocess_shell", AsyncMock(return_value=process))
     result = asyncio.run(engine(tmp_path)._run_one(registration(), {}))
     assert result[1] is None
+    process.wait.assert_awaited_once_with()
 
 
 @pytest.mark.skipif(os.name != "nt", reason="此回归专门验证 Windows 原生清理分支")
 def test_native_windows_cancel_should_propagate_cancelled_error_after_cleanup(tmp_path, monkeypatch):
-    process = SimpleNamespace(pid=12345, communicate=AsyncMock(side_effect=asyncio.CancelledError()))
+    process = SimpleNamespace(pid=12345, returncode=None, kill=Mock(),
+                              communicate=AsyncMock(side_effect=[asyncio.CancelledError(), (b"", b"")]),
+                              wait=AsyncMock(return_value=1))
+    killer = SimpleNamespace(wait=AsyncMock(return_value=0))
+    monkeypatch.setattr(hooks.asyncio, "create_subprocess_exec", AsyncMock(return_value=killer))
     monkeypatch.setattr(hooks.asyncio, "create_subprocess_shell", AsyncMock(return_value=process))
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(engine(tmp_path)._run_one(registration(), {}))
+    process.wait.assert_awaited_once_with()
 
 
 def python_hook(tmp_path, source):

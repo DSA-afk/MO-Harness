@@ -17,6 +17,7 @@ from pathlib import Path
 from mo_harness import __version__
 from mo_harness.config import (
     ConfigError,
+    ModelSpec,
     api_key_for,
     config_dir,
     load_models,
@@ -37,6 +38,7 @@ from mo_harness.interfaces.repl.terminal import (
 )
 from mo_harness.providers.client import OpenAICompatProvider
 from mo_harness.runtime.loop import Session
+from mo_harness.security import processes
 from mo_harness.security.permissions import MODES
 
 
@@ -149,6 +151,20 @@ async def run(args: argparse.Namespace) -> int:
     )
     holder.append(session)
 
+    # 在 asyncio.run 的最终任务取消之前收尾；启动失败、REPL 和 Web 异常也覆盖。
+    if args.agent:
+        # --agent 可能由 Stop Hook 调用，只收尾资源，不能递归触发 SessionEnd。
+        steps = [session.hooks.close, lambda: session._retry_startups(final=True)]
+        if mcp is not None:
+            steps.append(mcp.close)
+    else:
+        steps = [session.close]
+    async with processes.cleanup_on_exit(*steps):
+        return await _run_session(args, session, models)
+
+
+async def _run_session(args: argparse.Namespace, session: Session, models: dict[str, ModelSpec]) -> int:
+    """执行已经装配的界面／单轮分支；外层统一负责退出时的资源收尾。"""
     # Web 分支优先于终端和无界面分支。
     # 只在进入 Web 分支时导入其服务模块；此 try 仅覆盖导入动作。
     if args.web or args.open:
@@ -183,22 +199,17 @@ async def run(args: argparse.Namespace) -> int:
                 f"未知子 Agent {args.agent}；可用：{', '.join(session.agents)}"
             )
 
-        # 先连接 MCP，再运行指定子 Agent。
-        # 保留原版边界：connect_mcp 在下面的 try/finally 之外。
+        # 连接失败也由外层资源关闭边界处理；这里不再另建关闭路径。
         await session.connect_mcp()
-        try:
-            report = await session.run_agent(args.agent, args.prompt)
-        finally:
-            if session.mcp is not None:
-                await session.mcp.close()
+        report = await session.run_agent(args.agent, args.prompt)
 
         print(report.content)
         return 1 if report.is_error else 0
 
-    # 普通无界面轮次按 start → send → close 顺序执行。
-    # 保留原版顺序，不额外增加 finally 或改变异常传播。
+    # 外层退出边界保证 start／send 失败时仍执行 close。
     await session.start()
     ended = await session.send(args.prompt)
+    # 正常答案仍在资源关闭成功后输出；外层重复 close 共享任务。
     await session.close()
     print(ended.text)
     return 0 if ended.reason == "done" else 1
