@@ -13,6 +13,8 @@
 
 规划存在不代表实现或验收完成。版本切换依据前置验收与用户明确要求，不能从文档编号推断当前已经进入对应版本。
 
+V4 的三方依据与方案取舍见 [2026-11-02 DeepSeek Harness / Codex / Claude Code 调研](references/V4-three-harness-research-2026-11-02.md)；详细策略与阶段验收统一维护在 V4 总设计。
+
 ## 实施与证据
 
 - [分阶段计划索引](stages/README.md)：阶段范围、依赖与验收入口。
