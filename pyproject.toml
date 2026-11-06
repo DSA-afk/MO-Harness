@@ -33,12 +33,13 @@ where = ["src"]
 include = ["mo_harness*"]
 
 [tool.setuptools.package-data]
-# 路径相对 mo_harness 包目录，即 src/mo_harness，不再重复写 src 前缀。
-# 保留冻结原版的三组资源范围，只按模块分层调整所在目录。
+
+# 保留既有资源范围，并加入 V2 数据库迁移 SQL。
 mo_harness = [
     "interfaces/web/static/*",          # Web 页面及同目录静态资源
     "extensions/playbooks/*/SKILL.md",  # 各内置剧本的正文与元数据
     "extensions/builtin_agents/*.md",  # 内置 Agent 提示词
+    "storage/migrations/*.sql",        # 版本化数据库迁移正文
 ]
 
 [tool.pytest.ini_options]
