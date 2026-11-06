@@ -98,7 +98,8 @@ def test_repeated_cancel_does_not_interrupt_cleanup(tmp_path, monkeypatch, initi
     async def scenario():
         started, cleaning, release, pump_stopped = (asyncio.Event() for _ in range(4))
 
-        async def wait():
+        async def wait(owned):
+            assert owned is process
             started.set()
             if initial_timeout:
                 raise TimeoutError()
@@ -117,6 +118,9 @@ def test_repeated_cancel_does_not_interrupt_cleanup(tmp_path, monkeypatch, initi
 
         process = SimpleNamespace(pid=43210, stdout=SimpleNamespace(read=read), wait=wait)
         monkeypatch.setattr(sandbox.asyncio, "create_subprocess_exec", AsyncMock(return_value=process))
+        # 本项只模拟等待与树清理；输出 transport 由独立采集／真实进程用例验证。
+        monkeypatch.setattr(sandbox.processes, "wait_exit", wait)
+        monkeypatch.setattr(sandbox.processes, "close_output_pipes", Mock(return_value=""))
         monkeypatch.setattr(sandbox, "_kill_group", cleanup)
         task = asyncio.create_task(sandbox.Sandbox("off", [tmp_path]).run("fixture", tmp_path, 1))
         try:
@@ -156,6 +160,8 @@ def test_cleanup_failure_is_visible_and_output_pump_is_joined(tmp_path, monkeypa
         process = SimpleNamespace(pid=43210, returncode=None, stdout=SimpleNamespace(read=read),
                                   wait=AsyncMock(side_effect=error))
         monkeypatch.setattr(sandbox.asyncio, "create_subprocess_exec", AsyncMock(return_value=process))
+        monkeypatch.setattr(sandbox.processes, "wait_exit", AsyncMock(side_effect=error))
+        monkeypatch.setattr(sandbox.processes, "close_output_pipes", Mock(return_value=""))
         monkeypatch.setattr(sandbox, "_kill_group", AsyncMock(return_value="fixture tree failure"))
         expected = asyncio.CancelledError if cancelled else RuntimeError
         with pytest.raises(expected, match="original" if cancelled else "进程清理未完成"):
@@ -177,6 +183,7 @@ def test_cancel_while_draining_output_is_not_swallowed(tmp_path, monkeypatch):
         process = SimpleNamespace(pid=43210, returncode=0, stdout=SimpleNamespace(read=read),
                                   wait=AsyncMock(return_value=0))
         monkeypatch.setattr(sandbox.asyncio, "create_subprocess_exec", AsyncMock(return_value=process))
+        monkeypatch.setattr(sandbox.processes, "close_output_pipes", Mock(return_value=""))
         cleanup = AsyncMock(return_value="主进程已退出")
         monkeypatch.setattr(sandbox, "_kill_group", cleanup)
         task = asyncio.create_task(sandbox.Sandbox("off", [tmp_path]).run("fixture", tmp_path, 1))
@@ -216,7 +223,8 @@ def test_real_bash_timeout_and_cancel_reap_owned_tree(tmp_path, monkeypatch, can
         folder.mkdir()
         marker = folder / "pids.json"
         script = folder / "process tree.py"
-        child = "import os,time; b=b'x'*65536\nwhile True: os.write(1,b); time.sleep(.002)"
+        # 持续输出保持在 8 MiB 内；输出超限由单独用例验证，不遮蔽本项超时断言。
+        child = "import os,time; b=b'x'*4096\nwhile True: os.write(1,b); time.sleep(.02)"
         script.write_text(
             "import json,os,pathlib,subprocess,sys,time\n"
             f"child=subprocess.Popen([sys.executable,'-I','-B','-c',{child!r}])\n"

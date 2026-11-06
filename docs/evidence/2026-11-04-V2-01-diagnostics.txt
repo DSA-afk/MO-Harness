@@ -1,0 +1,14 @@
+...F........                                                             [100%]
+================================== FAILURES ===================================
+__ test_cleanup_failure_is_visible_without_replacing_original_outcome[True] ___
+tests\v2\test_hook_process_cleanup.py:208: in test_cleanup_failure_is_visible_without_replacing_original_outcome
+    with pytest.raises(asyncio.CancelledError, match="original"):
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   AssertionError: Regex pattern did not match.
+E     Expected regex: 'original'
+E     Actual message: ''
+------------------------------ Captured log call ------------------------------
+WARNING  mo_harness.security.hooks:hooks.py:333 Hook 进程 43210 清理未完成：fixture cleanup failure
+=========================== short test summary info ===========================
+FAILED tests/v2/test_hook_process_cleanup.py::test_cleanup_failure_is_visible_without_replacing_original_outcome[True]
+1 failed, 11 passed in 1.39s

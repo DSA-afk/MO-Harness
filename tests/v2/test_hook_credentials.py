@@ -43,6 +43,16 @@ def registration(*, background=False, command="fixture"):
     return hooks.HookRegistration("PreToolUse", "", command, 10, background, "fixture")
 
 
+def completed_process(stdout=b""):
+    # 模拟当前逐块读取接口；环境断言仍检查实际传入底层启动函数的完整字典。
+    return SimpleNamespace(
+        returncode=0,
+        stdin=SimpleNamespace(write=Mock(), drain=AsyncMock(), close=Mock()),
+        stdout=SimpleNamespace(read=AsyncMock(side_effect=[stdout, b""])),
+        stderr=SimpleNamespace(read=AsyncMock(return_value=b"")),
+    )
+
+
 @pytest.mark.parametrize("omit_current,switch,background", [
     (False, False, False), (True, False, False), (False, True, False),
     (False, False, True),
@@ -63,7 +73,7 @@ def test_session_filters_known_model_names_before_hook_spawn(
         parent["MO_HOOK_GAMMA"] = "fictional-gamma"
     original = dict(parent)
     monkeypatch.setattr(hooks, "os", SimpleNamespace(environ=parent, name=os.name))
-    process = SimpleNamespace(returncode=0, communicate=AsyncMock(return_value=(b"", b"")))
+    process = completed_process()
     spawn = AsyncMock(return_value=process)
     monkeypatch.setattr(hooks.asyncio, "create_subprocess_shell", spawn)
     session.hooks.registrations = [registration(background=background)]
@@ -93,7 +103,7 @@ def test_name_comparison_follows_platform_without_scrubbing_hook_service_tokens(
               "HOOK_API_KEY": "fictional-service", "PATH": "fixture-path"}
     original = dict(parent)
     monkeypatch.setattr(hooks, "os", SimpleNamespace(environ=parent, name=platform))
-    process = SimpleNamespace(returncode=0, communicate=AsyncMock(return_value=(b"ok", b"")))
+    process = completed_process(b"ok")
     spawn = AsyncMock(return_value=process)
     monkeypatch.setattr(hooks.asyncio, "create_subprocess_shell", spawn)
     runner = hooks.HookEngine([], "fixture", tmp_path / "log", tmp_path,

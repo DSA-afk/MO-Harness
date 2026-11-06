@@ -298,10 +298,13 @@ class HookEngine:
             process, json.dumps(payload).encode(), limit=HOOK_OUTPUT_LIMIT_BYTES,
         ))
         try:
-            stdout, stderr = await asyncio.wait_for(
-                asyncio.shield(collecting),
-                registration.timeout,
-            )
+            # wait 不取消采集任务；超时／调用方取消仍交给下方受保护清理处理。
+            done, _ = await asyncio.wait((collecting,), timeout=registration.timeout)
+            if collecting not in done:
+                raise TimeoutError()
+            # 从实际任务取结果，保留采集任务自身 CancelledError 的原始消息。
+            # shield 会为内部取消生成新的空消息，不能据此重建首次取消原因。
+            stdout, stderr = collecting.result()
         except (
             TimeoutError,
             asyncio.CancelledError,

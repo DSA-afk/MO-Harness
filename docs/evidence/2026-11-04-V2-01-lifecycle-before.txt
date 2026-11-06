@@ -1,0 +1,486 @@
+F.F.........                                                             [100%]
+================================== FAILURES ===================================
+___ test_real_windows_hook_stops_shell_parent_child_and_grandchild[timeout] ___
+
+tmp_path = WindowsPath('D:/My/MO-Harness/.local/test-tmp/v2-01-acceptance-20261104-lifecycle-before/test_real_windows_hook_stops_s0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x0000016EA8BB85F0>
+cancelled = False
+
+    @pytest.mark.skipif(os.name != "nt", reason="��Ҫ Windows ԭ�� Shell��taskkill �ͽ��̾��")
+    @pytest.mark.parametrize("cancelled", [False, True], ids=["timeout", "cancel"])
+    def test_real_windows_hook_stops_shell_parent_child_and_grandchild(tmp_path, monkeypatch, cancelled):
+        async def scenario():
+            folder = tmp_path / "hook scripts"
+            folder.mkdir()
+            marker = folder / "pids.json"
+            script = folder / "process tree.py"
+            # ��������ֻ������ʱ Python������̳���д���ܵ�����֤������Ĺܵ����ա�
+            leaf = "import os,time; b=b'x'*65536\nwhile True: os.write(1,b); time.sleep(.002)"
+            child = (
+                "import json,os,subprocess,sys,time; "
+                f"p=subprocess.Popen([sys.executable,'-I','-B','-c',{leaf!r}]); "
+                f"open({str(marker)!r},'w').write(json.dumps([os.getppid(),os.getpid(),p.pid])); "
+                "time.sleep(60)"
+            )
+            script.write_text(
+                "import subprocess,sys,time\n"
+                "sys.stdin.read()\n"
+                f"subprocess.Popen([sys.executable,'-I','-B','-c',{child!r}])\n"
+                "time.sleep(60)\n", encoding="utf-8",
+            )
+            kernel = windows_kernel()
+            owned = {}
+    
+            def track(pid):
+                if pid not in owned:
+                    handle = kernel.OpenProcess(0x00100000, False, pid)
+                    assert handle, ctypes.WinError(ctypes.get_last_error())
+                    owned[pid] = handle
+    
+            real_spawn = asyncio.create_subprocess_shell
+            spawned = []
+    
+            async def spawn(*args, **kwargs):
+                process = await real_spawn(*args, **kwargs)
+                spawned.append(process)
+                track(process.pid)
+                return process
+    
+            monkeypatch.setattr(hooks.asyncio, "create_subprocess_shell", spawn)
+            reg = hooks.HookRegistration("PreToolUse", "*", subprocess.list2cmdline(
+                [sys.executable, "-I", "-B", str(script)]), 30 if cancelled else 3, False, "fixture")
+            task = asyncio.create_task(engine(tmp_path)._run_one(reg, {"fixture": "����"}))
+            pids = []
+            try:
+                deadline = time.monotonic() + 8
+                while not pids and not task.done() and time.monotonic() < deadline:
+                    if marker.exists():
+                        try:
+                            pids = json.loads(marker.read_text())
+                        except json.JSONDecodeError:
+                            pass
+                    await asyncio.sleep(.02)
+                assert len(pids) == 3, "��ʱ������δ���޶�ʱ���ھ���"
+                pids.insert(0, spawned[0].pid)
+                assert len(set(pids)) == 4
+                for pid in pids:
+                    track(pid)
+                if cancelled:
+                    task.cancel("real-hook-cancel")
+                    with pytest.raises(asyncio.CancelledError, match="real-hook-cancel"):
+                        await asyncio.wait_for(task, 15)
+                else:
+                    result = await asyncio.wait_for(task, 15)
+                    assert result == (reg, None, "", "���г�ʱ���ѵȴ� 3 ��")
+                assert spawned[0].returncode is not None
+                # ��Ʒ��������ʱ���˶��ĸ�ԭʼ����������ڼо߶�������֮ǰ��
+                assert [kernel.WaitForSingleObject(owned[pid], 0) for pid in pids] == [0] * 4
+            finally:
+                if not task.done():
+                    task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                # �����ױ���ӵ�е� PID����������˳���������ܸ��õ� PID �����
+                for pid, handle in owned.items():
+                    if kernel.WaitForSingleObject(handle, 0) == 258:
+                        await asyncio.to_thread(subprocess.run,
+                            ["taskkill", "/PID", str(pid), "/T", "/F"],
+                            capture_output=True, timeout=5, check=False,
+                            creationflags=subprocess.CREATE_NO_WINDOW)
+                for handle in owned.values():
+                    kernel.CloseHandle(handle)
+    
+>       asyncio.run(scenario())
+
+tests\v2\test_hook_process_cleanup.py:307: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+C:\Users\������\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:195: in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+C:\Users\������\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:118: in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\������\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\base_events.py:691: in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+    async def scenario():
+        folder = tmp_path / "hook scripts"
+        folder.mkdir()
+        marker = folder / "pids.json"
+        script = folder / "process tree.py"
+        # ��������ֻ������ʱ Python������̳���д���ܵ�����֤������Ĺܵ����ա�
+        leaf = "import os,time; b=b'x'*65536\nwhile True: os.write(1,b); time.sleep(.002)"
+        child = (
+            "import json,os,subprocess,sys,time; "
+            f"p=subprocess.Popen([sys.executable,'-I','-B','-c',{leaf!r}]); "
+            f"open({str(marker)!r},'w').write(json.dumps([os.getppid(),os.getpid(),p.pid])); "
+            "time.sleep(60)"
+        )
+        script.write_text(
+            "import subprocess,sys,time\n"
+            "sys.stdin.read()\n"
+            f"subprocess.Popen([sys.executable,'-I','-B','-c',{child!r}])\n"
+            "time.sleep(60)\n", encoding="utf-8",
+        )
+        kernel = windows_kernel()
+        owned = {}
+    
+        def track(pid):
+            if pid not in owned:
+                handle = kernel.OpenProcess(0x00100000, False, pid)
+                assert handle, ctypes.WinError(ctypes.get_last_error())
+                owned[pid] = handle
+    
+        real_spawn = asyncio.create_subprocess_shell
+        spawned = []
+    
+        async def spawn(*args, **kwargs):
+            process = await real_spawn(*args, **kwargs)
+            spawned.append(process)
+            track(process.pid)
+            return process
+    
+        monkeypatch.setattr(hooks.asyncio, "create_subprocess_shell", spawn)
+        reg = hooks.HookRegistration("PreToolUse", "*", subprocess.list2cmdline(
+            [sys.executable, "-I", "-B", str(script)]), 30 if cancelled else 3, False, "fixture")
+        task = asyncio.create_task(engine(tmp_path)._run_one(reg, {"fixture": "����"}))
+        pids = []
+        try:
+            deadline = time.monotonic() + 8
+            while not pids and not task.done() and time.monotonic() < deadline:
+                if marker.exists():
+                    try:
+                        pids = json.loads(marker.read_text())
+                    except json.JSONDecodeError:
+                        pass
+                await asyncio.sleep(.02)
+            assert len(pids) == 3, "��ʱ������δ���޶�ʱ���ھ���"
+            pids.insert(0, spawned[0].pid)
+            assert len(set(pids)) == 4
+            for pid in pids:
+                track(pid)
+            if cancelled:
+                task.cancel("real-hook-cancel")
+                with pytest.raises(asyncio.CancelledError, match="real-hook-cancel"):
+                    await asyncio.wait_for(task, 15)
+            else:
+                result = await asyncio.wait_for(task, 15)
+>               assert result == (reg, None, "", "���г�ʱ���ѵȴ� 3 ��")
+E               AssertionError: assert (HookRegistra... �ֽڣ����������������') == (HookRegistra...���г�ʱ���ѵȴ� 3 ��')
+E                 
+E                 At index 3 diff: '������������ɼ����ޣ�8388608 �ֽڣ����������������' != '���г�ʱ���ѵȴ� 3 ��'
+E                 Use -v to get more diff
+
+tests\v2\test_hook_process_cleanup.py:289: AssertionError
+_________ test_real_bash_timeout_and_cancel_reap_owned_tree[timeout] __________
+
+    async def cleanup() -> str:
+        # ���̻��������������β�������ܱ������������ظ�ȡ�����ܴ�ϡ�
+        failures: list[str] = []
+        try:
+            failure = await _kill_group(process)
+            if failure:
+                failures.append(failure)
+        finally:
+            if cancellation is None:
+                # ��ʱ������������ݣ���������������ʣ����������ſա�
+                # �õĳ��޴������ɵ��÷���������������βʱ������������ϡ�
+                with contextlib.suppress(
+                    TimeoutError, OSError, processes.OutputLimitExceeded,
+                ):
+>                   await asyncio.wait_for(pump_task, 1.0)
+
+src\mo_harness\security\sandbox.py:206: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+fut = <Task finished name='Task-35' coro=<Sandbox.run.<locals>.pump() done, defined at D:\My\MO-Harness\src\mo_harness\security\sandbox.py:144> exception=OutputLimitExceeded('������������ɼ����ޣ�8388608 �ֽڣ����������������')>
+timeout = 1.0
+
+    async def wait_for(fut, timeout):
+        """Wait for the single Future or coroutine to complete, with timeout.
+    
+        Coroutine will be wrapped in Task.
+    
+        Returns result of the Future or coroutine.  When a timeout occurs,
+        it cancels the task and raises TimeoutError.  To avoid the task
+        cancellation, wrap it in shield().
+    
+        If the wait is cancelled, the task is also cancelled.
+    
+        If the task suppresses the cancellation and returns a value instead,
+        that value is returned.
+    
+        This function is a coroutine.
+        """
+        # The special case for timeout <= 0 is for the following case:
+        #
+        # async def test_waitfor():
+        #     func_started = False
+        #
+        #     async def func():
+        #         nonlocal func_started
+        #         func_started = True
+        #
+        #     try:
+        #         await asyncio.wait_for(func(), 0)
+        #     except asyncio.TimeoutError:
+        #         assert not func_started
+        #     else:
+        #         assert False
+        #
+        # asyncio.run(test_waitfor())
+    
+    
+        if timeout is not None and timeout <= 0:
+            fut = ensure_future(fut)
+    
+            if fut.done():
+                return fut.result()
+    
+            await _cancel_and_wait(fut)
+            try:
+                return fut.result()
+            except exceptions.CancelledError as exc:
+                raise TimeoutError from exc
+    
+        async with timeouts.timeout(timeout):
+>           return await fut
+                   ^^^^^^^^^
+E           mo_harness.security.processes.OutputLimitExceeded: ������������ɼ����ޣ�8388608 �ֽڣ����������������
+
+C:\Users\������\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\tasks.py:520: OutputLimitExceeded
+
+The above exception was the direct cause of the following exception:
+
+tmp_path = WindowsPath('D:/My/MO-Harness/.local/test-tmp/v2-01-acceptance-20261104-lifecycle-before/test_real_bash_timeout_and_can0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x0000016EA8F2CF50>
+cancelled = False
+
+    @pytest.mark.skipif(os.name != "nt", reason="��֤ Windows ����ʵ Bash �� taskkill ������")
+    @pytest.mark.parametrize("cancelled", [False, True], ids=["timeout", "cancel"])
+    def test_real_bash_timeout_and_cancel_reap_owned_tree(tmp_path, monkeypatch, cancelled):
+        async def scenario():
+            # ����Ĭ�� bash �� WSL �Ž�����������ʽʹ���Ѿ���װ�� Windows Git Bash��
+            # ���滻������ʵ���� Shell ·�������޸� PATH��WSL ��ҵ�����á�
+            git = shutil.which("git")
+            if not git:
+                pytest.skip("��ʵ Windows ������������Ҫ�Ѱ�װ�� Git Bash")
+            git_bash = Path(git).parent.parent / "bin" / "bash.exe"
+            if not git_bash.is_file():
+                pytest.skip("δ�ҵ� Git ��װĿ¼�ڵ� Windows Bash")
+            folder = tmp_path / "shell scripts"
+            folder.mkdir()
+            marker = folder / "pids.json"
+            script = folder / "process tree.py"
+            child = "import os,time; b=b'x'*65536\nwhile True: os.write(1,b); time.sleep(.002)"
+            script.write_text(
+                "import json,os,pathlib,subprocess,sys,time\n"
+                f"child=subprocess.Popen([sys.executable,'-I','-B','-c',{child!r}])\n"
+                f"pathlib.Path({str(marker)!r}).write_text(json.dumps([os.getpid(),child.pid]))\n"
+                "print('shell-tree-ready',flush=True)\ntime.sleep(60)\n", encoding="utf-8",
+            )
+            runner = sandbox.Sandbox("off", [tmp_path])
+            monkeypatch.setattr(runner, "argv", lambda command: [str(git_bash), "-c", command])
+            command = shlex.join([sys.executable.replace("\\", "/"), "-I", "-B", script.as_posix()])
+            kernel = windows_kernel()
+            owned = {}
+            spawned = []
+            real_spawn = asyncio.create_subprocess_exec
+    
+            def track(pid):
+                if pid not in owned:
+                    handle = kernel.OpenProcess(0x00100000, False, pid)
+                    assert handle, ctypes.WinError(ctypes.get_last_error())
+                    owned[pid] = handle
+    
+            async def spawn(*args, **kwargs):
+                process = await real_spawn(*args, **kwargs)
+                if args[0] == str(git_bash):
+                    spawned.append(process)
+                    track(process.pid)
+                return process
+    
+            monkeypatch.setattr(sandbox.asyncio, "create_subprocess_exec", spawn)
+            task = asyncio.create_task(runner.run(command, tmp_path, 30 if cancelled else 3))
+            pids = []
+            try:
+                deadline = time.monotonic() + 8
+                while not pids and not task.done() and time.monotonic() < deadline:
+                    if marker.exists():
+                        try:
+                            pids = json.loads(marker.read_text())
+                        except json.JSONDecodeError:
+                            pass
+                    await asyncio.sleep(.02)
+                assert len(pids) == 2, "��ʵ Bash ���Խ���δ����"
+                for pid in pids:
+                    track(pid)
+                if cancelled:
+                    task.cancel("real-shell-cancel")
+                    with pytest.raises(asyncio.CancelledError, match="real-shell-cancel"):
+                        await asyncio.wait_for(task, 15)
+                else:
+                    result = await asyncio.wait_for(task, 15)
+                    assert result.timed_out and "shell-tree-ready" in result.output
+                    assert result.exit_code is not None and result.exit_code != 0
+                assert spawned[0].returncode is not None
+                assert all(kernel.WaitForSingleObject(handle, 0) == 0 for handle in owned.values())
+            finally:
+                if not task.done():
+                    task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                for pid, handle in owned.items():
+                    if kernel.WaitForSingleObject(handle, 0) == 258:
+                        await asyncio.to_thread(subprocess.run,
+                            ["taskkill", "/PID", str(pid), "/T", "/F"],
+                            capture_output=True, timeout=5, check=False,
+                            creationflags=subprocess.CREATE_NO_WINDOW)
+                for handle in owned.values():
+                    kernel.CloseHandle(handle)
+    
+>       asyncio.run(scenario())
+
+tests\v2\test_shell_process_cleanup.py:285: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+C:\Users\������\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:195: in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+C:\Users\������\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:118: in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\������\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\base_events.py:691: in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+tests\v2\test_shell_process_cleanup.py:267: in scenario
+    result = await asyncio.wait_for(task, 15)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\������\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\tasks.py:520: in wait_for
+    return await fut
+           ^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+self = <mo_harness.security.sandbox.Sandbox object at 0x0000016EA8F2F770>
+command = "D:/My/MO-Harness/.venv/Scripts/python.exe -I -B 'D:/My/MO-Harness/.local/test-tmp/v2-01-acceptance-20261104-lifecycle-before/test_real_bash_timeout_and_can0/shell scripts/process tree.py'"
+cwd = WindowsPath('D:/My/MO-Harness/.local/test-tmp/v2-01-acceptance-20261104-lifecycle-before/test_real_bash_timeout_and_can0')
+timeout = 3
+
+    async def run(self, command: str, cwd: Path, timeout: float) -> ShellResult:
+        # ��������Bash ���� -> Sandbox.run -> argv��
+        # �ӽ���ʹ�ù��˺�Ļ�������׼����ϲ�����׼�����
+        startup = processes.ProcessStartup(self, "Shell", _cleanup_startup)
+        process = await processes.start_exec(
+            *self.argv(command),
+            cwd=str(cwd),
+            env=scrubbed_env(self.secret_env, self.env_keep),
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+            startup=startup,
+        )
+    
+    
+        # �����޶��ڵ�����ԭʼ����������ɱ��״���������㸺�����������
+        buffer = bytearray()
+    
+        async def pump() -> None:
+            assert process.stdout is not None
+            while chunk := await process.stdout.read(65536):
+                processes.append_output(buffer, chunk, limit=SHELL_OUTPUT_LIMIT_BYTES)
+    
+        # �������������ͬʱ�ܼ��ӣ���ֹ���ѳ���ȴ��ֻ�ȴ��������˳���
+        pump_task = asyncio.create_task(pump())
+    
+        async def wait_process() -> None:
+            waiter = asyncio.create_task(processes.wait_exit(process))
+            try:
+                done, _ = await asyncio.wait(
+                    (waiter, pump_task),
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                if pump_task in done:
+                    # EOF ֻ˵��������ꣻ���޻��ȡ�����������⴫����
+                    await pump_task
+                # ��ʹ�����ǰ EOF��ҲҪ�ȴ������Ľ����˳���
+                await waiter
+            finally:
+                # ��ʱ��ȡ����ó���ʱ���������ȴ����������������������
+                if not waiter.done():
+                    waiter.cancel()
+                await asyncio.gather(waiter, return_exceptions=True)
+    
+        timed_out = False
+        try:
+            try:
+                # ����ֹʱ�串���������ӹ��̣�EOF �������ó�ʱԤ�㡣
+                await asyncio.wait_for(wait_process(), timeout)
+                # ������������ EOF ʱ��ȷʧ�ܣ����������������Ϊ�ɹ���
+                try:
+                    await asyncio.wait_for(asyncio.shield(pump_task), 1.0)
+                except TimeoutError as error:
+                    raise processes.OutputDrainTimeout(
+                        "Shell ���������˳���������ܵ��� 1 ����δ�رգ����������"
+                    ) from error
+            except (
+                TimeoutError,
+                asyncio.CancelledError,
+                processes.OutputLimitExceeded,
+                processes.OutputDrainTimeout,
+                OSError,
+            ) as exc:
+                timed_out = isinstance(exc, TimeoutError)
+                cancellation = exc if isinstance(exc, asyncio.CancelledError) else None
+    
+                async def cleanup() -> str:
+                    # ���̻��������������β�������ܱ������������ظ�ȡ�����ܴ�ϡ�
+                    failures: list[str] = []
+                    try:
+                        failure = await _kill_group(process)
+                        if failure:
+                            failures.append(failure)
+                    finally:
+                        if cancellation is None:
+                            # ��ʱ������������ݣ���������������ʣ����������ſա�
+                            # �õĳ��޴������ɵ��÷���������������βʱ������������ϡ�
+                            with contextlib.suppress(
+                                TimeoutError, OSError, processes.OutputLimitExceeded,
+                            ):
+                                await asyncio.wait_for(pump_task, 1.0)
+                        if not pump_task.done():
+                            pump_task.cancel()
+                        await asyncio.gather(pump_task, return_exceptions=True)
+                        # �������޷�ȷ��ʱ���ͷſͻ��˹ܵ����ⲻ��������Ѿ��˳���
+                        failure = processes.close_output_pipes(process)
+                        if failure:
+                            failures.append(failure)
+                    return "��".join(failures)
+    
+                cleaning = asyncio.create_task(cleanup())
+                while True:
+                    try:
+                        failure = await asyncio.shield(cleaning)
+                        break
+                    except asyncio.CancelledError as repeated:
+                        if cleaning.cancelled():
+                            raise
+                        if cancellation is None:
+                            cancellation = repeated
+                if failure:
+                    _logger.warning("Shell ���� %s ����δ��ɣ�%s", process.pid, failure)
+                if cancellation is not None:
+                    raise cancellation
+                if isinstance(exc, (processes.OutputLimitExceeded, processes.OutputDrainTimeout)):
+                    # ���޻����δ������ʧ�ܣ���������ϲ��ܱ���ͨ��ʱ����ڸǡ�
+                    if failure:
+>                       raise type(exc)(
+                            f"{exc}����������δ��ɣ�{failure}"
+                        ) from exc
+E                       mo_harness.security.processes.OutputLimitExceeded: ������������ɼ����ޣ�8388608 �ֽڣ��������������������������δ��ɣ����δ�����������ѳ��Թرձ��عܵ����޷�ȷ�Ϻ�����˳�
+
+src\mo_harness\security\sandbox.py:233: OutputLimitExceeded
+------------------------------ Captured log call ------------------------------
+WARNING  mo_harness.security.sandbox:sandbox.py:227 Shell ���� 33216 ����δ��ɣ����δ�����������ѳ��Թرձ��عܵ����޷�ȷ�Ϻ�����˳�
+=========================== short test summary info ===========================
+FAILED tests/v2/test_hook_process_cleanup.py::test_real_windows_hook_stops_shell_parent_child_and_grandchild[timeout]
+FAILED tests/v2/test_shell_process_cleanup.py::test_real_bash_timeout_and_cancel_reap_owned_tree[timeout]
+2 failed, 10 passed in 12.63s

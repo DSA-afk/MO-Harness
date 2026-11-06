@@ -161,7 +161,8 @@ def test_repeated_cancel_waits_for_cleanup_and_preserves_cancel_message(tmp_path
     async def scenario():
         started, cleaning, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
-        async def communicate(payload):
+        async def communicate(owned, payload, *, limit):
+            assert owned is process
             started.set()
             if initial_timeout:
                 raise TimeoutError()
@@ -169,6 +170,8 @@ def test_repeated_cancel_waits_for_cleanup_and_preserves_cancel_message(tmp_path
 
         process = SimpleNamespace(pid=43210, communicate=communicate)
         monkeypatch.setattr(hooks.asyncio, "create_subprocess_shell", AsyncMock(return_value=process))
+        # 当前采集入口已替代 communicate；保留重复取消与最初消息的原断言。
+        monkeypatch.setattr(hooks.processes, "communicate_bounded", communicate)
 
         async def cleanup(owned):
             assert owned is process
@@ -198,6 +201,7 @@ def test_cleanup_failure_is_visible_without_replacing_original_outcome(tmp_path,
     error = asyncio.CancelledError("original") if cancelled else TimeoutError()
     process = SimpleNamespace(pid=43210, communicate=AsyncMock(side_effect=error))
     monkeypatch.setattr(hooks.asyncio, "create_subprocess_shell", AsyncMock(return_value=process))
+    monkeypatch.setattr(hooks.processes, "communicate_bounded", AsyncMock(side_effect=error))
     monkeypatch.setattr(hooks, "_cleanup", AsyncMock(return_value="fixture cleanup failure"))
     runner = engine(tmp_path, [registration()])
     if cancelled:
@@ -229,8 +233,8 @@ def test_real_windows_hook_stops_shell_parent_child_and_grandchild(tmp_path, mon
         folder.mkdir()
         marker = folder / "pids.json"
         script = folder / "process tree.py"
-        # 所有命令只运行临时 Python；孙进程持续写满管道，验证清理后的管道回收。
-        leaf = "import os,time; b=b'x'*65536\nwhile True: os.write(1,b); time.sleep(.002)"
+        # 持续输出保持在 8 MiB 内，让本用例验证超时／取消，而非先触发输出超限。
+        leaf = "import os,time; b=b'x'*4096\nwhile True: os.write(1,b); time.sleep(.02)"
         child = (
             "import json,os,subprocess,sys,time; "
             f"p=subprocess.Popen([sys.executable,'-I','-B','-c',{leaf!r}]); "
