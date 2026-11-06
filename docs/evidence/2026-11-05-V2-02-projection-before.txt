@@ -1,0 +1,21 @@
+....F                                                                    [100%]
+================================== FAILURES ===================================
+_ test_killed_partial_writer_releases_lock_and_recovery_restores_valid_jsonl __
+tests\v2\test_event_projection.py:180: in test_killed_partial_writer_releases_lock_and_recovery_restores_valid_jsonl
+    saved = records(path)
+            ^^^^^^^^^^^^^
+tests\v2\test_event_projection.py:43: in records
+    values = [json.loads(raw) for raw in path.read_text(encoding="utf-8").splitlines() if raw.strip()]
+              ^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\json\__init__.py:346: in loads
+    return _default_decoder.decode(s)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\json\decoder.py:338: in decode
+    obj, end = self.raw_decode(s, idx=_w(s, 0).end())
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\罗稳尚\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\json\decoder.py:356: in raw_decode
+    raise JSONDecodeError("Expecting value", s, err.value) from None
+E   json.decoder.JSONDecodeError: Expecting value: line 1 column 29 (char 28)
+=========================== short test summary info ===========================
+FAILED tests/v2/test_event_projection.py::test_killed_partial_writer_releases_lock_and_recovery_restores_valid_jsonl
+1 failed, 4 passed in 0.81s

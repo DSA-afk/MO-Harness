@@ -1,0 +1,16 @@
+F..                                                                      [100%]
+================================== FAILURES ===================================
+______ test_intent_commit_reopen_and_replay_preserve_identity_and_events ______
+tests\v2\test_execution_store.py:27: in test_intent_commit_reopen_and_replay_preserve_identity_and_events
+    execution.register_attempt(task.task_id, attempt_id="attempt")
+src\mo_harness\storage\execution_store.py:126: in register_attempt
+    payload=JsonObject({"attempt_id": attempt_id}),
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+<string>:4: in __init__
+    ???
+src\mo_harness\tasks\models.py:116: in __post_init__
+    raise ContractError("JSON 正文必须是字符串")
+E   mo_harness.tasks.models.ContractError: JSON 正文必须是字符串
+=========================== short test summary info ===========================
+FAILED tests/v2/test_execution_store.py::test_intent_commit_reopen_and_replay_preserve_identity_and_events
+1 failed, 2 passed in 0.28s

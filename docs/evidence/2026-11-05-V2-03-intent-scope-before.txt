@@ -1,0 +1,15 @@
+F                                                                        [100%]
+================================== FAILURES ===================================
+________ test_new_intent_keeps_connection_open_through_its_transaction ________
+tests\v2\test_execution_store.py:83: in test_new_intent_keeps_connection_open_through_its_transaction
+    assert execution.record_intent(
+src\mo_harness\storage\execution_store.py:215: in record_intent
+    payload=JsonObject(
+<string>:4: in __init__
+    ???
+src\mo_harness\tasks\models.py:116: in __post_init__
+    raise ContractError("JSON 正文必须是字符串")
+E   mo_harness.tasks.models.ContractError: JSON 正文必须是字符串
+=========================== short test summary info ===========================
+FAILED tests/v2/test_execution_store.py::test_new_intent_keeps_connection_open_through_its_transaction
+1 failed in 0.21s
