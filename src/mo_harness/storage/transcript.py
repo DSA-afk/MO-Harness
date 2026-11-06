@@ -2,8 +2,8 @@
 
 工作区的 Stop 读拦截门取 ``transcript_path`` 并查找 ``type`` 为
 "user"/"assistant" 且含 ``message.content`` 块的条目。当行无法解析时
-它们以 0 退出，因此错误格式会静默关闭所有拦截门。本模块是该文件的唯一
-写入者，也是 ``/resume`` 使用的读取者。
+它们以 0 退出，因此错误格式会静默关闭所有拦截门。本模块负责既有消息的
+写入与 ``/resume`` 读取，和任务事件投递共用串行追加入口。
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from typing import Any
 
 from mo_harness import __version__
 from mo_harness.core.messages import Message
-
+from mo_harness.storage.jsonl_io import append_jsonl
 
 # 写入方向：Session 的 Message -> Transcript.append() -> JSONL 文件。
 # 恢复方向：JSONL 文件 -> load_messages() -> repair_history() -> Message 历史。
@@ -100,10 +100,9 @@ class Transcript:
         self._write(entry)
 
     def _write(self, entry: dict[str, Any]) -> None:
-        # 追加模式保留已有记录；每条 JSON 后补换行，构成 JSONL。
-        # ensure_ascii=False 让中文直接以 UTF-8 保存；I/O 错误不在这里吞掉。
-        with self.path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        # 保持消息字段和 UUID 链逻辑，共享写锁以协调任务事件追加。
+        # 文件同步或锁失败继续向上传播，不提前推进 _last_uuid。
+        append_jsonl(self.path, entry)
 
 
 
