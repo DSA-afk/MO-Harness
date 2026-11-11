@@ -265,10 +265,21 @@ class TaskStore:
     def __init__(self, database: Database) -> None:
         self.database = database
 
-    def create_session(self, record: SessionRecord) -> SessionRecord:
-        """登记新会话；相同 ID 和完整相同记录可以重复登记。"""
+    def create_session(
+        self,
+        record: SessionRecord,
+        *,
+        background_profile: JsonObject | None = None,
+    ) -> SessionRecord:
+        """登记会话；后台配置身份与会话共用同一事务。"""
         if not isinstance(record, SessionRecord):
             raise ContractError("record 必须是 SessionRecord")
+        # 普通登记保持原行为；显式后台配置身份必须与记录摘要相符。
+        if background_profile is not None:
+            if not isinstance(background_profile, JsonObject):
+                raise ContractError("background_profile 必须是 JsonObject")
+            if record.config_version != background_profile.sha256:
+                raise ContractError("会话配置版本与后台配置身份不一致")
         if record.status != SessionStatus.ACTIVE or record.message_seq != 0:
             raise TaskStoreError("新会话必须为 active，且 message_seq 为 0")
         if record.updated_at < record.created_at:
@@ -284,6 +295,17 @@ class TaskStore:
                 stored = _session_from_row(existing)
                 if stored != record:
                     raise TaskStoreError("会话 ID 已绑定其他记录")
+                if background_profile is not None:
+                    # 重复登记只能核对原绑定，不能给旧会话补绑或更换配置。
+                    binding = connection.execute(
+                        "SELECT runtime_json FROM background_sessions WHERE session_id = ?",
+                        (record.session_id,),
+                    ).fetchone()
+                    if (
+                        binding is None
+                        or JsonObject(binding["runtime_json"]) != background_profile
+                    ):
+                        raise TaskStoreError("后台会话已绑定不同配置，或缺少原绑定")
                 return stored
 
             if record.parent_session_id is not None:
@@ -324,6 +346,12 @@ class TaskStore:
                     record.schema_version,
                 ),
             )
+            if background_profile is not None:
+                # 任一写入失败，外层事务会同时回滚会话与后台配置身份。
+                connection.execute(
+                    "INSERT INTO background_sessions (session_id, runtime_json) VALUES (?, ?)",
+                    (record.session_id, background_profile.text),
+                )
 
         return record
 

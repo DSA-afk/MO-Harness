@@ -51,6 +51,8 @@ _MIGRATION_FILES = (
     (6, "posttool_runs", "0006_posttool_runs.sql"),
     (7, "tool_message_links", "0007_tool_message_links.sql"),
     (8, "file_checkpoints", "0008_file_checkpoints.sql"),
+    (9, "background_sessions", "0009_background_sessions.sql"),
+    (10, "background_worker", "0010_background_worker.sql"),
 )
 
 # 第 1 版已经使用旧字符串格式计算过身份，必须保持兼容。
