@@ -117,8 +117,8 @@ class Write(Tool):
             return ToolResult(f"{path} 已存在，请先使用 Read 读取，再覆盖", True)
 
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(tool_input["content"], encoding="utf-8")
+            # 受管理路径先保存原始字节；普通路径仍由上下文直接写入。
+            ctx.write_text(path, tool_input["content"], create_parents=True)
         except OSError as exc:
             return ToolResult(f"无法写入 {path}：{exc}", True)
 
@@ -182,8 +182,8 @@ class Edit(Tool):
         # 保留原版边界：再次读取发生在写入异常捕获之外。
         text = path.read_text(encoding="utf-8")
         try:
-            # 默认已保证唯一匹配；replace_all 则允许替换多处。
-            path.write_text(text.replace(old, new), encoding="utf-8")
+            # 使用实际匹配得到的完整新文本；快照写入器不重复实现 Edit。
+            ctx.write_text(path, text.replace(old, new), source_text=text)
         except OSError as exc:
             return ToolResult(f"无法写入 {path}：{exc}", True)
         return ToolResult(f"已替换 {path} 中的 {text.count(old)} 处匹配")

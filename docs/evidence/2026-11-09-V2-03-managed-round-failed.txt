@@ -1,0 +1,285 @@
+FF                                                                       [100%]
+================================== FAILURES ===================================
+_ test_send_runs_ordered_calls_persists_denial_and_returns_paired_results_to_model _
+
+prepared = (<mo_harness.runtime.loop.Session object at 0x000001F2D38E0E30>, <mo_harness.storage.execution_store.ExecutionStore ob...ask_id=None, status=<TaskStatus.QUEUED: 'queued'>, version=1, plan='', budget=JsonObject(text='{}'), schema_version=1))
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000001F2D38E0E60>
+
+    def test_send_runs_ordered_calls_persists_denial_and_returns_paired_results_to_model(prepared, monkeypatch):
+        session, execution, task = prepared
+        provider = CallsThenAnswer(["a.txt", "deny.txt", "b.txt"])
+        session.provider = provider
+        order = []
+    
+        async def hook_process(registration, payload):
+            path = payload["tool_input"]["file_path"]
+            order.append((registration.event, path))
+            if registration.event == "PreToolUse":
+                target = ".ssh/fixture-key" if path == "deny.txt" else f"final-{path}"
+                return registration, 0, json.dumps({"hookSpecificOutput": {
+                    "updatedInput": {"file_path": target}, "permissionDecision": "allow",
+                }}), ""
+            return registration, 0, json.dumps({"hookSpecificOutput": {
+                "additionalContext": "���÷���",
+            }}, ensure_ascii=False), ""
+    
+        async def tool_run(values, context):
+            path = values["file_path"]
+            order.append(("tool", path))
+            assert path != ".ssh/fixture-key"
+            entry = assistant_entry(session)
+            reopened = ExecutionStore(Database(execution.database.path))
+            invocation = reopened.get_message_invocation(
+                session.transcript.session_id, entry["uuid"], ev.active_tool_call.get(),
+            )
+            assert invocation.status == InvocationStatus.RUNNING
+            assert invocation.final_input.as_dict() == values and context is session.tool_ctx
+            return ToolResult(f"��ʵ����:{path}")
+    
+        monkeypatch.setattr(session.hooks, "_run_one", hook_process)
+        monkeypatch.setattr(session.tools["Read"], "run", tool_run)
+    
+        async def scenario():
+            await session.start()
+            try:
+                return await session.send("ִ���ܿ��ִ�", execution=execution, task_id=task.task_id, attempt_id="attempt")
+            finally:
+                await session.close()
+    
+>       ended = asyncio.run(scenario())
+                ^^^^^^^^^^^^^^^^^^^^^^^
+
+tests\v2\test_managed_session_tool.py:128: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+C:\Users\������\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:195: in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+C:\Users\������\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:118: in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\������\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\base_events.py:691: in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+tests\v2\test_managed_session_tool.py:124: in scenario
+    return await session.send("ִ���ܿ��ִ�", execution=execution, task_id=task.task_id, attempt_id="attempt")
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\mo_harness\runtime\loop.py:608: in send
+    return await self._turn_task
+           ^^^^^^^^^^^^^^^^^^^^^
+src\mo_harness\runtime\loop.py:692: in _turn
+    await self._stream(assembler)
+src\mo_harness\runtime\loop.py:800: in _stream
+    specs = self._request_specs()
+            ^^^^^^^^^^^^^^^^^^^^^
+src\mo_harness\runtime\loop.py:279: in _request_specs
+    specs = [tool.spec() for name, tool in self.tools.items() if name not in deferred]
+             ^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+self = <test_managed_session_tool.ControlledRead object at 0x000001F2D1192120>
+
+    def spec(self) -> dict[str, Any]:
+        # Session �ռ���Щ���壬������Ϣת��������ģ�������ʽ��
+        return {
+            "name": self.name,
+>           "description": self.description,
+                           ^^^^^^^^^^^^^^^^
+            "input_schema": self.input_schema,
+        }
+E       AttributeError: 'ControlledRead' object has no attribute 'description'
+
+src\mo_harness\tools\base.py:79: AttributeError
+_ test_send_cancel_during_posttool_preserves_real_result_and_stops_remaining_calls _
+
+fut = <coroutine object Event.wait at 0x000001F2D398E960>, timeout = 5
+
+    async def wait_for(fut, timeout):
+        """Wait for the single Future or coroutine to complete, with timeout.
+    
+        Coroutine will be wrapped in Task.
+    
+        Returns result of the Future or coroutine.  When a timeout occurs,
+        it cancels the task and raises TimeoutError.  To avoid the task
+        cancellation, wrap it in shield().
+    
+        If the wait is cancelled, the task is also cancelled.
+    
+        If the task suppresses the cancellation and returns a value instead,
+        that value is returned.
+    
+        This function is a coroutine.
+        """
+        # The special case for timeout <= 0 is for the following case:
+        #
+        # async def test_waitfor():
+        #     func_started = False
+        #
+        #     async def func():
+        #         nonlocal func_started
+        #         func_started = True
+        #
+        #     try:
+        #         await asyncio.wait_for(func(), 0)
+        #     except asyncio.TimeoutError:
+        #         assert not func_started
+        #     else:
+        #         assert False
+        #
+        # asyncio.run(test_waitfor())
+    
+    
+        if timeout is not None and timeout <= 0:
+            fut = ensure_future(fut)
+    
+            if fut.done():
+                return fut.result()
+    
+            await _cancel_and_wait(fut)
+            try:
+                return fut.result()
+            except exceptions.CancelledError as exc:
+                raise TimeoutError from exc
+    
+        async with timeouts.timeout(timeout):
+>           return await fut
+                   ^^^^^^^^^
+
+C:\Users\������\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\tasks.py:520: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+self = <asyncio.locks.Event object at 0x000001F2D38E2A50 [unset]>
+
+    async def wait(self):
+        """Block until the internal flag is true.
+    
+        If the internal flag is true on entry, return True
+        immediately.  Otherwise, block until another coroutine calls
+        set() to set the flag to true, then return True.
+        """
+        if self._value:
+            return True
+    
+        fut = self._get_loop().create_future()
+        self._waiters.append(fut)
+        try:
+>           await fut
+E           asyncio.exceptions.CancelledError
+
+C:\Users\������\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\locks.py:212: CancelledError
+
+The above exception was the direct cause of the following exception:
+
+prepared = (<mo_harness.runtime.loop.Session object at 0x000001F2D38E32F0>, <mo_harness.storage.execution_store.ExecutionStore ob...ask_id=None, status=<TaskStatus.QUEUED: 'queued'>, version=1, plan='', budget=JsonObject(text='{}'), schema_version=1))
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000001F2D38E3320>
+
+    def test_send_cancel_during_posttool_preserves_real_result_and_stops_remaining_calls(prepared, monkeypatch):
+        session, execution, task = prepared
+        provider = CallsThenAnswer(["first.txt", "remaining.txt"])
+        session.provider = provider
+        observed = []
+        session.bus.subscribe(observed.append)
+        executed = []
+    
+        async def tool_run(values, context):
+            executed.append(values["file_path"])
+            return ToolResult("��ȷ�ϵĵ�һ����")
+    
+        monkeypatch.setattr(session.tools["Read"], "run", tool_run)
+    
+        async def scenario():
+            entered = asyncio.Event()
+            stopped = asyncio.Event()
+    
+            async def hook_process(registration, payload):
+                if registration.event == "PreToolUse":
+                    return registration, 0, "", ""
+                entry = assistant_entry(session)
+                invocation = execution.get_message_invocation(session.transcript.session_id, entry["uuid"], "call-0")
+                assert execution.get_tool_result(invocation.invocation_id) == ToolResult("��ȷ�ϵĵ�һ����")
+                entered.set()
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    stopped.set()
+    
+            monkeypatch.setattr(session.hooks, "_run_one", hook_process)
+            await session.start()
+            waiting = asyncio.create_task(session.send(
+                "ȡ���ܿ��ִ�", execution=execution, task_id=task.task_id, attempt_id="attempt",
+            ))
+            try:
+                await asyncio.wait_for(entered.wait(), timeout=5)
+                assert session.cancel() is True
+                ended = await waiting
+                assert ended.reason == "cancelled" and stopped.is_set()
+            finally:
+                await session.close()
+    
+>       asyncio.run(scenario())
+
+tests\v2\test_managed_session_tool.py:204: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+C:\Users\������\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:195: in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+C:\Users\������\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:118: in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\������\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\base_events.py:691: in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+tests\v2\test_managed_session_tool.py:197: in scenario
+    await asyncio.wait_for(entered.wait(), timeout=5)
+C:\Users\������\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\tasks.py:519: in wait_for
+    async with timeouts.timeout(timeout):
+               ^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+self = <Timeout [expired]>
+exc_type = <class 'asyncio.exceptions.CancelledError'>
+exc_val = CancelledError(), exc_tb = <traceback object at 0x000001F2D3D45840>
+
+    async def __aexit__(
+        self,
+        exc_type: Optional[Type[BaseException]],
+        exc_val: Optional[BaseException],
+        exc_tb: Optional[TracebackType],
+    ) -> Optional[bool]:
+        assert self._state in (_State.ENTERED, _State.EXPIRING)
+    
+        if self._timeout_handler is not None:
+            self._timeout_handler.cancel()
+            self._timeout_handler = None
+    
+        if self._state is _State.EXPIRING:
+            self._state = _State.EXPIRED
+    
+            if self._task.uncancel() <= self._cancelling and exc_type is exceptions.CancelledError:
+                # Since there are no new cancel requests, we're
+                # handling this.
+>               raise TimeoutError from exc_val
+E               TimeoutError
+
+C:\Users\������\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\timeouts.py:115: TimeoutError
+=========================== short test summary info ===========================
+FAILED tests/v2/test_managed_session_tool.py::test_send_runs_ordered_calls_persists_denial_and_returns_paired_results_to_model
+FAILED tests/v2/test_managed_session_tool.py::test_send_cancel_during_posttool_preserves_real_result_and_stops_remaining_calls
+2 failed in 5.53s
+Task exception was never retrieved
+future: <Task finished name='Task-10' coro=<Session.send() done, defined at D:\My\MO-Harness\src\mo_harness\runtime\loop.py:558> exception=AttributeError("'ControlledRead' object has no attribute 'description'")>
+Traceback (most recent call last):
+  File "D:\My\MO-Harness\src\mo_harness\runtime\loop.py", line 608, in send
+    return await self._turn_task
+           ^^^^^^^^^^^^^^^^^^^^^
+  File "D:\My\MO-Harness\src\mo_harness\runtime\loop.py", line 692, in _turn
+    await self._stream(assembler)
+  File "D:\My\MO-Harness\src\mo_harness\runtime\loop.py", line 800, in _stream
+    specs = self._request_specs()
+            ^^^^^^^^^^^^^^^^^^^^^
+  File "D:\My\MO-Harness\src\mo_harness\runtime\loop.py", line 279, in _request_specs
+    specs = [tool.spec() for name, tool in self.tools.items() if name not in deferred]
+             ^^^^^^^^^^^
+  File "D:\My\MO-Harness\src\mo_harness\tools\base.py", line 79, in spec
+    "description": self.description,
+                   ^^^^^^^^^^^^^^^^
+AttributeError: 'ControlledRead' object has no attribute 'description'

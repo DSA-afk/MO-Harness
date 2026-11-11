@@ -47,6 +47,10 @@ _MIGRATION_FILES = (
     (2, "task_events_and_outbox", "0002_task_events_and_outbox.sql"),
     (3, "tool_invocations", "0003_tool_invocations.sql"),
     (4, "approval_requests", "0004_approval_requests.sql"),
+    (5, "tool_results", "0005_tool_results.sql"),
+    (6, "posttool_runs", "0006_posttool_runs.sql"),
+    (7, "tool_message_links", "0007_tool_message_links.sql"),
+    (8, "file_checkpoints", "0008_file_checkpoints.sql"),
 )
 
 # 第 1 版已经使用旧字符串格式计算过身份，必须保持兼容。

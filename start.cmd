@@ -1,7 +1,7 @@
 @echo off
-REM 使用局部环境，避免批处理变量影响调用方。
+REM Local environment only; avoid leaking batch variables to the caller.
 setlocal
-REM 将全部原始参数转交给同目录下的 PowerShell 启动脚本。
+REM Forward all original arguments to the PowerShell launcher next to this file.
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0start.ps1" %*
-REM 保留原版：失败时暂停，便于双击启动后查看错误；不新增退出码处理。
+REM Keep the original behavior: pause on failure so double-click users can read the error.
 if errorlevel 1 pause

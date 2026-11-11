@@ -75,6 +75,10 @@ def test_initialize_reopen_and_commit_with_escaped_path(tmp_path):
             "task_events", "outbox",
             "run_attempts", "tool_invocations",
             "approval_requests",
+            "tool_results",
+            "posttool_runs",
+            "tool_message_links",
+            "file_checkpoints",
         }
         assert connection.execute("SELECT goal FROM tasks").fetchone()[0] == "检查数据库"
         assert connection.execute("SELECT task_id FROM task_steps").fetchone()[0] == "task"

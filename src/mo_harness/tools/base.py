@@ -38,6 +38,21 @@ class ToolContext:
     # 未配置时 Glob/Grep 停止执行，不能默认为允许。
     search_path_allowed: Callable[[str, Path, Path], bool] | None = None
 
+    # 受管理执行器仅向本次上下文副本注入；普通路径保持原来的写入。
+    file_writer: Callable[[Path, str, bool, str | None], None] | None = None
+
+    def write_text(
+        self, path: Path, text: str, *, create_parents: bool = False,
+        source_text: str | None = None,
+    ) -> None:
+        # 文件工具已完成已读／匹配检查；受控路径先保存快照再实际写入。
+        if self.file_writer is not None:
+            self.file_writer(path, text, create_parents, source_text)
+            return
+        if create_parents:
+            path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
     def resolve(self, file_path: str) -> Path:
         # 文件工具与权限模块使用同一个解析入口。
         # 此处仅返回路径，允许/拒绝仍由 Permissions 决定。

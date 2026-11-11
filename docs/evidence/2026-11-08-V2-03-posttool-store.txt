@@ -1,0 +1,39 @@
+首次运行：默认沙箱，exit_code=1
+EE                                                                       [100%]
+=================================== ERRORS ====================================
+_ ERROR at setup of test_posttool_reopens_pending_then_completed_without_changing_tool_result _
+
+self = WindowsPath('D:/My/MO-Harness/.local/test-tmp/v2-03-posttool-store-20261108-01')
+mode = 448, parents = False, exist_ok = False
+
+    def mkdir(self, mode=0o777, parents=False, exist_ok=False):
+        """
+        Create a new directory at this given path.
+        """
+        try:
+>           os.mkdir(self, mode)
+E           PermissionError: [WinError 5] �ܾ����ʡ�: 'D:\\My\\MO-Harness\\.local\\test-tmp\\v2-03-posttool-store-20261108-01'
+
+C:\Users\������\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\pathlib.py:1311: PermissionError
+_ ERROR at setup of test_posttool_completion_outbox_failure_keeps_pending_and_real_result _
+
+self = WindowsPath('D:/My/MO-Harness/.local/test-tmp/v2-03-posttool-store-20261108-01')
+mode = 448, parents = False, exist_ok = False
+
+    def mkdir(self, mode=0o777, parents=False, exist_ok=False):
+        """
+        Create a new directory at this given path.
+        """
+        try:
+>           os.mkdir(self, mode)
+E           PermissionError: [WinError 5] �ܾ����ʡ�: 'D:\\My\\MO-Harness\\.local\\test-tmp\\v2-03-posttool-store-20261108-01'
+
+C:\Users\������\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\pathlib.py:1311: PermissionError
+=========================== short test summary info ===========================
+ERROR tests/v2/test_posttool_runs.py::test_posttool_reopens_pending_then_completed_without_changing_tool_result
+ERROR tests/v2/test_posttool_runs.py::test_posttool_completion_outbox_failure_keeps_pending_and_real_result
+2 errors in 0.34s
+
+提升权限获准后：exit_code=0
++..                                                                       [100%]
+2 passed in 0.41s

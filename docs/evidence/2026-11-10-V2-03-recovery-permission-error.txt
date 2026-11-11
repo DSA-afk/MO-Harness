@@ -1,0 +1,49 @@
+EEE                                                                      [100%]
+=================================== ERRORS ====================================
+_ ERROR at setup of test_resume_reuses_committed_batch_and_returns_paired_history_to_model _
+
+self = WindowsPath('D:/My/MO-Harness/.local/test-tmp/v2-03-recovery-20261110-01')
+mode = 448, parents = False, exist_ok = False
+
+    def mkdir(self, mode=0o777, parents=False, exist_ok=False):
+        """
+        Create a new directory at this given path.
+        """
+        try:
+>           os.mkdir(self, mode)
+E           PermissionError: [WinError 5] �ܾ����ʡ�: 'D:\\My\\MO-Harness\\.local\\test-tmp\\v2-03-recovery-20261110-01'
+
+C:\Users\������\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\pathlib.py:1311: PermissionError
+_ ERROR at setup of test_resume_stops_after_process_dies_with_unconfirmed_side_effect _
+
+self = WindowsPath('D:/My/MO-Harness/.local/test-tmp/v2-03-recovery-20261110-01')
+mode = 448, parents = False, exist_ok = False
+
+    def mkdir(self, mode=0o777, parents=False, exist_ok=False):
+        """
+        Create a new directory at this given path.
+        """
+        try:
+>           os.mkdir(self, mode)
+E           PermissionError: [WinError 5] �ܾ����ʡ�: 'D:\\My\\MO-Harness\\.local\\test-tmp\\v2-03-recovery-20261110-01'
+
+C:\Users\������\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\pathlib.py:1311: PermissionError
+_ ERROR at setup of test_send_cancel_during_posttool_preserves_real_result_and_stops_remaining_calls _
+
+self = WindowsPath('D:/My/MO-Harness/.local/test-tmp/v2-03-recovery-20261110-01')
+mode = 448, parents = False, exist_ok = False
+
+    def mkdir(self, mode=0o777, parents=False, exist_ok=False):
+        """
+        Create a new directory at this given path.
+        """
+        try:
+>           os.mkdir(self, mode)
+E           PermissionError: [WinError 5] �ܾ����ʡ�: 'D:\\My\\MO-Harness\\.local\\test-tmp\\v2-03-recovery-20261110-01'
+
+C:\Users\������\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\pathlib.py:1311: PermissionError
+=========================== short test summary info ===========================
+ERROR tests/v2/test_session_recovery.py::test_resume_reuses_committed_batch_and_returns_paired_history_to_model
+ERROR tests/v2/test_session_recovery.py::test_resume_stops_after_process_dies_with_unconfirmed_side_effect
+ERROR tests/v2/test_managed_session_tool.py::test_send_cancel_during_posttool_preserves_real_result_and_stops_remaining_calls
+3 errors in 0.42s

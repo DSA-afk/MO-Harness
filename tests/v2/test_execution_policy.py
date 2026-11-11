@@ -70,6 +70,7 @@ def test_policy_uses_saved_final_input_and_records_real_decision(prepared, tmp_p
         "invocation_id": "invocation", "invocation_version": 2,
         "input_hash": saved.input_hash, "permission_mode": "default",
         "verdict": verdict, "reason": decision.reason,
+        "source": "unspecified",
     }
     assert execution.get_invocation("invocation") == saved
     assert saved.status == InvocationStatus.PROPOSED

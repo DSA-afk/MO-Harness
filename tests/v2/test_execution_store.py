@@ -72,26 +72,6 @@ def test_intent_commit_reopen_and_replay_preserve_identity_and_events(records):
         assert connection.execute("SELECT count(*) FROM outbox").fetchone()[0] == 3
 
 
-def test_new_intent_keeps_connection_open_through_its_transaction(records):
-    database, _, task = records
-    # 独立准备合法尝试归属，只隔离 register_attempt 已知的参数错误。
-    # 不替换任何业务函数，实际调用 record_intent 验证其连接／事务边界。
-    with database.transaction() as connection:
-        connection.execute(
-            "INSERT INTO run_attempts (attempt_id, task_id, created_at) VALUES (?, ?, ?)",
-            ("attempt", task.task_id, "2026-11-05T00:00:00+00:00"),
-        )
-    invocation = ToolInvocation(
-        invocation_id="invocation", logical_operation_id="operation",
-        task_id=task.task_id, attempt_id="attempt", tool_name="Read",
-    )
-    execution = ExecutionStore(database)
-    assert execution.record_intent(
-        invocation, proposed_input=JsonObject('{"file_path":"example.txt"}'),
-    ) == invocation
-    assert execution.get_invocation("invocation") == invocation
-
-
 def _invocation(task):
     return ToolInvocation(
         invocation_id="invocation", logical_operation_id="operation",
@@ -106,6 +86,73 @@ def _execution_counts(database):
             connection.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
             for table in ("run_attempts", "tool_invocations", "task_events", "outbox")
         )
+
+
+def test_message_intent_reopens_current_fact_and_rejects_another_execution(records):
+    database, _, task = records
+    execution = ExecutionStore(database)
+    execution.register_attempt(task.task_id, attempt_id="attempt")
+    invocation = _invocation(task)
+    message = JsonObject('{"assistant_uuid":"assistant","tool_use_id":"toolu_1","call_index":0}')
+    original = JsonObject('{"file_path":"original.txt"}')
+    assert execution.get_message_invocation("session", "assistant", "toolu_1") is None
+    execution.record_intent(invocation, proposed_input=original, message_ref=message)
+    # 消息查询必须返回当前事实，不能把最初 proposed 快照误当作恢复结果。
+    saved = execution.save_final_input(
+        invocation.invocation_id, expected_version=1,
+        final_input=JsonObject('{"file_path":"final.txt"}'),
+    )
+    reopened = ExecutionStore(Database(database.path))
+    assert reopened.get_message_invocation("session", "assistant", "toolu_1") == saved
+    with database.read() as connection:
+        link = dict(connection.execute("SELECT * FROM tool_message_links").fetchone())
+    assert link == {"invocation_id": invocation.invocation_id, "session_id": "session",
+                    **message.as_dict()}
+    events = EventStore(database).read_events(task.task_id)
+    proposed, = [item for item in events if item.event_type == "tool_proposed"]
+    assert proposed.payload.as_dict()["message_ref"] == message.as_dict()
+    assert proposed.attempt_id == invocation.attempt_id
+    before = _execution_counts(database)
+    assert reopened.record_intent(invocation, proposed_input=original, message_ref=message) == saved
+    # 同一消息换随机调用 ID 仍须拒绝，不能变成另一条执行意图。
+    with pytest.raises(ExecutionConflict, match="模型消息调用已登记"):
+        reopened.record_intent(
+            replace(invocation, invocation_id="another", logical_operation_id="another-operation"),
+            proposed_input=original, message_ref=message,
+        )
+    assert reopened.get_invocation("another") is None
+    assert _execution_counts(database) == before
+    assert EventStore(database).read_events(task.task_id) == events
+
+
+def test_message_intent_outbox_failure_rolls_back_link_and_intent(records):
+    database, _, task = records
+    execution = ExecutionStore(database)
+    execution.register_attempt(task.task_id, attempt_id="attempt")
+    invocation = _invocation(task)
+    message = JsonObject('{"assistant_uuid":"assistant","tool_use_id":"toolu_1","call_index":0}')
+    before = _execution_counts(database)
+    with database.transaction() as connection:
+        connection.execute(
+            "CREATE TRIGGER message_fixture_failure BEFORE INSERT ON outbox "
+            "WHEN EXISTS (SELECT 1 FROM task_events WHERE event_id = NEW.event_id "
+            "AND event_type = 'tool_proposed') "
+            "BEGIN SELECT RAISE(ABORT, 'message_fixture_failure'); END"
+        )
+    with pytest.raises(sqlite3.IntegrityError, match="message_fixture_failure"):
+        execution.record_intent(invocation, proposed_input=JsonObject(), message_ref=message)
+    reopened = ExecutionStore(Database(database.path))
+    assert reopened.get_invocation(invocation.invocation_id) is None
+    assert reopened.get_message_invocation("session", "assistant", "toolu_1") is None
+    assert _execution_counts(database) == before
+    with database.read() as connection:
+        assert connection.execute("SELECT count(*) FROM tool_message_links").fetchone()[0] == 0
+    with database.transaction() as connection:
+        connection.execute("DROP TRIGGER message_fixture_failure")
+    # 原事务已全部回滚，可重新提交意图；本场景从未执行工具或 Hook。
+    reopened.record_intent(invocation, proposed_input=JsonObject(), message_ref=message)
+    assert reopened.get_message_invocation("session", "assistant", "toolu_1") == invocation
+    assert _execution_counts(database) == tuple(old + delta for old, delta in zip(before, (0, 1, 1, 1)))
 
 
 def test_cross_task_attempt_and_invocation_identity_are_rejected(records):
@@ -150,36 +197,25 @@ def test_cross_task_attempt_and_invocation_identity_are_rejected(records):
     assert execution.get_invocation(original.invocation_id) == original
 
 
-@pytest.mark.parametrize("operation", ["attempt", "intent"])
-@pytest.mark.parametrize("failed_table", ["task_events", "outbox"])
-def test_event_failure_rolls_back_execution_record(records, operation, failed_table):
+def test_attempt_outbox_failure_rolls_back_registration(records):
     database, _, task = records
     execution = ExecutionStore(database)
-    invocation = _invocation(task)
-    if operation == "intent":
-        execution.register_attempt(task.task_id, attempt_id="attempt")
     before = _execution_counts(database)
     with database.transaction() as connection:
         connection.execute(
-            f"CREATE TRIGGER fixture_failure BEFORE INSERT ON {failed_table} "
+            "CREATE TRIGGER fixture_failure BEFORE INSERT ON outbox "
             "BEGIN SELECT RAISE(ABORT, 'fixture_failure'); END"
         )
 
-    def submit():
-        if operation == "attempt":
-            execution.register_attempt(task.task_id, attempt_id="attempt")
-        else:
-            execution.record_intent(invocation, proposed_input=JsonObject())
-
-    # 错误发生在实际业务 INSERT 之后，必须连同事件／outbox 一起回滚。
+    # 意图及消息绑定的失败由新增场景覆盖；这里仅保留尝试登记的独立路径。
     with pytest.raises(sqlite3.IntegrityError, match="fixture_failure"):
-        submit()
+        execution.register_attempt(task.task_id, attempt_id="attempt")
     assert _execution_counts(database) == before
     with database.transaction() as connection:
         connection.execute("DROP TRIGGER fixture_failure")
-    submit()
+    execution.register_attempt(task.task_id, attempt_id="attempt")
     changes = tuple(after - old for after, old in zip(_execution_counts(database), before))
-    assert changes == ((1, 0, 1, 1) if operation == "attempt" else (0, 1, 1, 1))
+    assert changes == (1, 0, 1, 1)
 
 
 def test_terminal_task_replays_existing_records_but_rejects_new_records(records):

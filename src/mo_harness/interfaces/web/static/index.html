@@ -98,10 +98,17 @@ svg{flex-shrink:0}.mono{font-family:var(--font-code)}.grow{flex:1;min-width:0}
 .workspace-chat,.chat{height:100%;min-width:0;min-height:0}.workspace-chat{display:grid;grid-template-rows:48px minmax(0,1fr)}.chat-header{display:flex;align-items:center;padding:var(--space-2) var(--space-4);min-width:0}.chat-header #model-trigger{max-width:min(360px,100%);font-weight:500;color:var(--text-primary)}
 .chat{position:relative;display:flex;flex-direction:column}
 /* 第三版：主对话保留在左，子会话占右侧较大阅读区；主输入和所有审批共用一个入口。 */
-.workspace-chat.has-child{grid-template-columns:minmax(300px,35fr) minmax(0,65fr)}
-.workspace-chat.has-child>.chat-header{grid-column:1;grid-row:1}
-.workspace-chat.has-child>.chat{grid-column:1;grid-row:2}
-.child-chat{grid-column:2;grid-row:1/3;display:flex;flex-direction:column;min-width:0;min-height:0;margin:var(--space-2) var(--space-2) var(--space-2) 0;border:1px solid var(--border-subtle);border-radius:var(--radius-workspace);overflow:hidden;background:var(--surface-canvas);animation:child-enter .2s ease-out}
+.workspace-chat{grid-template-columns:minmax(300px,100fr) 0px minmax(0,0fr)}
+.workspace-chat.has-child{grid-template-columns:minmax(300px,var(--main-chat-share,35fr)) 12px minmax(0,var(--child-chat-share,65fr))}
+.workspace-chat>.chat-header{grid-column:1;grid-row:1}
+.workspace-chat>.chat{grid-column:1;grid-row:2}
+.child-chat{grid-column:3;grid-row:1/3;display:flex;flex-direction:column;min-width:0;min-height:0;margin:var(--space-2) var(--space-2) var(--space-2) 0;border:1px solid var(--border-subtle);border-radius:var(--radius-workspace);overflow:hidden;background:var(--surface-canvas)}
+/* 分隔条独占一列；指针捕获后拖出窄手柄仍可调宽，两侧保持可阅读的最小宽度。 */
+.child-divider{display:none;grid-column:2;grid-row:1/3;place-items:center;cursor:col-resize;touch-action:none;border-radius:var(--radius-small)}
+.has-child>.child-divider{display:grid}.child-divider::before{content:"";width:2px;height:36px;border-radius:2px;background:var(--border-control)}
+.child-divider:hover::before,.child-divider:focus-visible::before,.child-resizing .child-divider::before{background:var(--accent)}
+.child-divider:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.child-resizing,.child-resizing *{cursor:col-resize!important;user-select:none!important}
 .child-header{display:flex;align-items:center;gap:var(--space-3);flex:none;min-height:48px;padding:var(--space-2) var(--space-6);border:0}
 .child-identity{display:flex;align-items:baseline;gap:var(--space-2);min-width:0;flex:1}.child-identity strong,.child-identity small{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.child-identity strong{font-size:var(--type-body);font-weight:500}.child-identity small{max-width:55%;font-size:var(--type-caption);color:var(--text-secondary)}
 .agent-link>svg{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}.child-header button{flex:none}
@@ -109,10 +116,8 @@ svg{flex-shrink:0}.mono{font-family:var(--font-code)}.grow{flex:1;min-width:0}
 .agent-link:hover,.agent-link[aria-expanded=true]{color:var(--text-primary)}.agent-link strong{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.agent-link span{white-space:nowrap;font-size:var(--type-caption)}.agent-link .agent-chevron{width:12px;height:12px}
 .agent-linked{display:none}.has-child>.chat .log,.child-chat .log{padding-inline:var(--space-6)}
 .child-chat .log{padding-top:var(--space-3)}.has-child>.chat .composer{padding-inline:var(--space-4)}
-@keyframes child-enter{from{opacity:0;transform:translateX(20px)}to{opacity:1;transform:translateX(0)}}
 /* 较窄桌面只替换阅读区，主输入仍可见；子审批不会随单页阅读切换而消失。 */
-@container workspace (max-width:850px){.workspace-chat.has-child{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto}.workspace-chat.has-child>.chat-header{display:none}.workspace-chat.has-child>.chat{display:flex;grid-row:2;height:auto}.workspace-chat.has-child>.chat>.log,.workspace-chat.has-child>.chat>.welcome{display:none}.workspace-chat.has-child>.chat>.composer{padding-top:var(--space-2)}.child-chat{grid-column:1;grid-row:1;margin:var(--space-2)}.child-header{padding-inline:var(--space-4)}.child-chat .log{padding-inline:var(--space-4)}.agent-link{min-height:44px}}
-@media(prefers-reduced-motion:reduce){.child-chat{animation:none}}
+@container workspace (max-width:850px){.workspace-chat.has-child{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto}.has-child>.child-divider{display:none}.workspace-chat.has-child>.chat-header{display:none}.workspace-chat.has-child>.chat{display:flex;grid-row:2;height:auto}.workspace-chat.has-child>.chat>.log,.workspace-chat.has-child>.chat>.welcome{display:none}.workspace-chat.has-child>.chat>.composer{padding-top:var(--space-2)}.child-chat{grid-column:1;grid-row:1;margin:var(--space-2)}.child-header{padding-inline:var(--space-4)}.child-chat .log{padding-inline:var(--space-4)}.agent-link{min-height:44px}}
 /* 消息始终从阅读区顶部开始；底部输入独立固定，长对话仍沿用原滚动跟随。 */
 .log{flex:1;min-height:0;min-width:0;display:flex;flex-direction:column;gap:var(--space-1);overflow:auto;padding:var(--space-8) max(var(--gutter),calc((100% - var(--reading))/2)) var(--space-6);scroll-padding:var(--space-6)}
 .log>*{flex-shrink:0;min-width:0;max-width:100%}
@@ -173,8 +178,11 @@ svg{flex-shrink:0}.mono{font-family:var(--font-code)}.grow{flex:1;min-width:0}
 .prose hr{border:0;border-top:1px solid var(--border-subtle);margin:var(--space-6) 0}
 .codeblock{margin:var(--space-4) 0;overflow:hidden;min-width:0;background:var(--surface-panel);border-radius:var(--radius-control)}
 .codeblock header{display:flex;align-items:center;justify-content:space-between;gap:var(--space-3);padding:var(--space-2) var(--space-4);font:var(--type-caption)/var(--line-caption) var(--font-ui);color:var(--text-secondary)}
-.codeblock pre{margin:0;padding:var(--space-3) var(--space-4) var(--space-4);overflow:auto;max-height:480px;tab-size:4;white-space:pre;line-height:22px}.codeblock pre code{background:none;padding:0;white-space:pre;overflow-wrap:normal}
+/* 代码纵向随回复展开，由稳定的聊天日志承接滚动；不让流式重建的内部代码框截住滚轮。 */
+.codeblock pre{margin:0;padding:var(--space-3) var(--space-4) var(--space-4);overflow-x:auto;tab-size:4;white-space:pre;line-height:22px}.codeblock pre code{background:none;padding:0;white-space:pre;overflow-wrap:normal}
 .copy-code,.iconbtn{min-height:var(--control-small);border:0;padding:var(--space-1) var(--space-2);border-radius:var(--radius-small);background:transparent;color:var(--text-secondary);font:var(--type-caption)/var(--line-caption) var(--font-ui)}.copy-code:hover,.iconbtn:hover{background:var(--surface-hover);color:var(--text-primary)}
+.copy-code{display:grid;place-items:center;flex:none;width:var(--control-small);height:var(--control-small);padding:0}
+.copy-code svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
 .table-scroll{overflow:auto;margin:var(--space-4) 0;border-radius:var(--radius-control)}.prose table{border-collapse:collapse;width:100%;font:var(--type-control)/var(--line-control) var(--font-ui)}
 .prose th,.prose td{padding:var(--space-3);border-bottom:1px solid var(--border-subtle);text-align:left;min-width:100px;vertical-align:top}.prose th{background:var(--surface-panel);font-weight:600}.prose .align-right{text-align:right}.prose .align-center{text-align:center}.prose .task-item{list-style:none}.prose .task-mark{margin-right:var(--space-2);color:var(--status-success)}
 /* 工具、审批和系统回执保留完整内容，只统一呈现层级。 */
@@ -192,10 +200,10 @@ svg{flex-shrink:0}.mono{font-family:var(--font-code)}.grow{flex:1;min-width:0}
 .tool-group>summary>svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}.tool-group>summary>.tool-chevron{width:12px;height:12px}.tool-group[open]>summary>.tool-chevron{transform:rotate(90deg)}
 .tool-group-list{padding:0;margin:0}.tool-group-list>.t+.t{margin-top:0}.tool-group-list>.t>summary>.tool-chevron{margin-left:auto}.tool-group-list .tool-status{font-weight:400}
 .tool-group-label{font-weight:500}.tool-group.run>summary,.log>.t.run>summary{color:var(--text-primary)}
-/* 仅最外层执行摘要扫光；状态文字始终保留，减少动画时用静态加粗表达执行中。 */
-.tool-group.run>summary>.tool-group-label,.log>.t.run>summary>.tool-status{font-weight:600}
-@media(prefers-reduced-motion:no-preference){.tool-group.run>summary>.tool-group-label,.log>.t.run>summary>.tool-status{background:linear-gradient(100deg,var(--text-secondary) 25%,var(--text-primary) 48%,var(--text-secondary) 72%);background-size:220% 100%;background-clip:text;-webkit-background-clip:text;color:transparent;animation:tool-active 1.8s linear infinite}}
-@keyframes tool-active{from{background-position:160% 0}to{background-position:-60% 0}}
+/* 外层摘要和展开后正在运行的命令共用扫光；只依赖真实 run 状态，结束或中断即停止。 */
+.tool-group.run>summary>.tool-group-label,.t.run>summary>.tool-status{font-weight:600}
+@media(prefers-reduced-motion:no-preference){.tool-group.run>summary>.tool-group-label,.t.run>summary>.tool-status{background:linear-gradient(100deg,var(--text-secondary) 0% 32%,var(--text-primary) 43%,#fff 50%,var(--text-primary) 57%,var(--text-secondary) 68% 100%);background-size:260% 100%;background-clip:text;-webkit-background-clip:text;color:transparent;animation:tool-active 1.35s linear infinite}}
+@keyframes tool-active{from{background-position:170% 0}to{background-position:-70% 0}}
 @media(max-width:720px){.tool-group>summary{min-height:44px}}
 .think{margin-left:0;font-size:var(--type-control);color:var(--text-secondary)}.think>summary{display:flex;align-items:center;gap:var(--space-2);width:fit-content;min-height:24px;cursor:pointer;list-style:none;border-radius:var(--radius-small);padding-block:2px;transition:color var(--motion-fast)}.think>summary::-webkit-details-marker{display:none}.think>summary::marker{content:""}.think>summary:hover{color:var(--text-primary)}.think>summary svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;transition:transform var(--motion-fast)}.think[open]>summary svg{transform:rotate(90deg)}.think pre{margin:var(--space-1) 0 0;padding:var(--space-2) var(--space-3);border-left:1px solid var(--border-subtle);white-space:pre-wrap;overflow-wrap:anywhere;max-height:280px;overflow:auto;font:var(--type-control)/var(--line-body) var(--font-ui)}
 @media(max-width:720px){.think>summary{min-height:44px}}@media(prefers-reduced-motion:reduce){.think>summary,.think>summary svg{transition:none}}
@@ -309,8 +317,48 @@ svg{flex-shrink:0}.mono{font-family:var(--font-code)}.grow{flex:1;min-width:0}
   .code>header{padding-inline:var(--space-2)}.file-tab{max-width:150px;min-height:var(--target-touch);font-size:var(--type-caption)}.blank{padding:var(--space-6)}.result{padding:var(--space-4)}.ask button{min-height:var(--target-touch)}
 }
 @media(hover:none){.session-close{opacity:1}}
+/* 所有原生详情共用高度／透明度过渡：保留 open、键盘及流式内容语义，不拦截 summary 点击。 */
+@supports (interpolate-size:allow-keywords) and selector(details::details-content){
+  details{interpolate-size:allow-keywords}
+  details::details-content{block-size:0;opacity:0;overflow:clip;transition:block-size 220ms var(--ease-out),opacity 160ms ease,content-visibility 220ms allow-discrete}
+  details[open]::details-content{block-size:auto;opacity:1}
+}
+.tool-chevron,.rail summary::before{transition:transform 200ms var(--ease-out)}
+/* 浮层的显示和顶层归属延后到退场结束；业务关闭及焦点恢复仍立即执行，旧按钮不可点击。 */
+.choice-popover,.usage-popover,.workspace-popover,.ui-tooltip{opacity:0;transform:translate(var(--surface-x,0px),var(--surface-y,6px)) scale(.99);transition:opacity 130ms ease,transform 160ms var(--ease-out),display 160ms allow-discrete,overlay 160ms allow-discrete}
+.choice-popover:popover-open,.usage-popover:popover-open,.workspace-popover:popover-open,.ui-tooltip:popover-open{opacity:1;transform:none;transition-duration:200ms}
+[popover]:not(:popover-open){pointer-events:none}
+.usage-popover{--surface-x:-6px;--surface-y:0px}.ui-tooltip{--surface-y:4px}
+/* hidden 在退场开始即生效；只延续画面，不延续旧控件的交互权限。 */
+.menu,.child-chat,.approval-dock{opacity:1;transform:none;transition:opacity 160ms ease,transform 200ms var(--ease-out),display 200ms allow-discrete}
+.menu[hidden],.child-chat[hidden],.approval-dock[hidden]{opacity:0;transform:translateY(var(--surface-y,6px));pointer-events:none}
+.child-chat[hidden]{transform:translateX(12px)}
+.approval-dock{interpolate-size:allow-keywords;block-size:auto;transition:block-size 220ms var(--ease-out),opacity 160ms ease,display 220ms allow-discrete}
+.approval-dock[hidden]{block-size:0;transform:none}
+/* 页面共用原节点交接；退场页立即 inert，避免快捷关闭后焦点落回旧页面。 */
+.workspace-stage>:is(#chat-workspace,#files-workspace,#utility-panel){opacity:1;transform:none;transition:opacity 160ms ease,transform 200ms var(--ease-out),display 200ms allow-discrete}
+.workspace-stage>#chat-workspace{transition:opacity 160ms ease,transform 200ms var(--ease-out),display 200ms allow-discrete,grid-template-columns 260ms var(--ease-out)}
+.child-resizing #chat-workspace{transition:none}
+.workspace-stage>:is(#chat-workspace,#files-workspace,#utility-panel)[hidden]{opacity:0;transform:translateY(-4px);pointer-events:none}
+.tree li>ul{overflow:clip}.tree li>ul[aria-hidden="true"]{pointer-events:none}
+@starting-style{
+  .choice-popover:popover-open,.usage-popover:popover-open,.workspace-popover:popover-open,.ui-tooltip:popover-open{opacity:0;transform:translate(var(--surface-x,0px),var(--surface-y,6px)) scale(.99)}
+  .menu:not([hidden]){opacity:0;transform:translateY(var(--surface-y,6px))}
+  .child-chat:not([hidden]){opacity:0;transform:translateX(12px)}
+  .approval-dock:not([hidden]){block-size:0;opacity:0}
+  .workspace-stage>:is(#chat-workspace,#files-workspace,#utility-panel):not([hidden]){opacity:0;transform:translateY(4px)}
+}
+/* 保留既有窄窗目录抽屉；遮罩和目录双向过渡，不再只给打开动作加动画。 */
+@media(max-width:720px){
+  .file-explorer{position:absolute;inset:0 auto 0 0;width:min(272px,95%);z-index:6;opacity:0;transform:translateX(-16px);transition:opacity 160ms ease,transform 220ms var(--ease-out),display 220ms allow-discrete}
+  .explorer-scrim{position:absolute;inset:0;z-index:5;background:var(--overlay);opacity:0;transition:opacity 200ms ease,display 200ms allow-discrete}
+  .show-tree .file-explorer,.show-tree .explorer-scrim{opacity:1;transform:none}
+  .file-workspace:not(.show-tree) :is(.file-explorer,.explorer-scrim){pointer-events:none}
+  @starting-style{.show-tree .file-explorer{opacity:0;transform:translateX(-16px)}.show-tree .explorer-scrim{opacity:0}}
+}
+@container workspace (max-width:850px){.workspace-chat{grid-template-columns:minmax(0,1fr)}}
 @keyframes pulse{50%{opacity:.5}}
-@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}.send-button:active{transform:none}}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after,details::details-content{animation:none!important;transition:none!important}.send-button:active{transform:none}}
 
 /* 运行视图保留独立的深色画布；其原始三维颜色、相机与事件完全不变。 */
 .centre:has(.scene:not([hidden])){grid-area:auto;display:grid;grid-template-rows:minmax(220px,var(--split,52fr)) 14px minmax(44px,var(--rest,48fr));min-height:0;min-width:0;background:var(--void);border-left:1px solid var(--line);padding:16px}
@@ -393,6 +441,7 @@ canvas#gl{position:absolute;inset:0;width:100%;height:100%;display:block;cursor:
 
         </form>
       </section>
+      <div id="child-divider" class="child-divider" role="separator" tabindex="0" aria-label="调整主对话与子智能体宽度" aria-orientation="vertical" aria-controls="log child-chat" aria-valuenow="35" aria-valuemin="0" aria-valuemax="100" title="拖动调整宽度，双击恢复默认；也可使用左右方向键"></div>
       <aside id="child-chat" class="child-chat" aria-label="子智能体对话" hidden>
         <header class="child-header"><div class="child-identity"><strong id="child-name"></strong><small id="child-model"></small></div><button type="button" class="ui-icon" id="close-child" aria-label="返回主对话" data-tooltip="返回主对话"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></header>
         <div id="child-log" class="log" role="log" aria-label="子智能体对话记录" aria-live="polite"></div>
@@ -484,9 +533,26 @@ window.moDesktopState = (maximized) => {
 function initializeDesktop() {
   if (!window.pywebview?.api || document.documentElement.classList.contains("desktop-shell")) return;
   document.documentElement.classList.add("desktop-shell"); $("window-titlebar").hidden = false;
+  const root = $("app"); let departing = false;
+  if (!matchMedia("(prefers-reduced-motion:reduce)").matches) root.animate([{opacity:.6},{opacity:1}], {duration:180,easing:"ease-out"});
   const action = async (method) => {
-    try { const state = await window.pywebview.api[method](); if (state) window.moDesktopState(state.maximized); }
+    const exit = method === "close" || method === "minimize";
+    if (exit && departing) return;
+    let animation = null;
+    const restoreTarget = exit ? document.activeElement : null;
+    try {
+      // 原生退出／最小化前只退场页面，不改变后端任务或桥接动作；失败及恢复后撤销透明度。
+      if (exit) {
+        departing = true; root.inert = true;
+        if (!matchMedia("(prefers-reduced-motion:reduce)").matches) {
+          animation = root.animate([{opacity:1},{opacity:0}], {duration:120,easing:"ease-out",fill:"forwards"});
+          await animation.finished;
+        }
+      }
+      const state = await window.pywebview.api[method](); if (state) window.moDesktopState(state.maximized);
+    }
     catch (_) { $("window-titlebar").title = "窗口操作暂不可用，请使用系统窗口快捷键"; }
+    finally { animation?.cancel(); if (exit) { departing = false; root.inert = false; if (restoreTarget?.isConnected && !restoreTarget.closest("[inert]")) restoreTarget.focus({preventScroll:true}); } }
   };
   $("window-minimize").onclick = () => action("minimize");
   $("window-maximize").onclick = () => action("toggle_maximize");
@@ -656,7 +722,11 @@ let editor = null, monacoReady = null;
 /* ---------------- 展示工作区：不发送新协议，只切换原有界面的可见性 ---------------- */
 const motionEase = "cubic-bezier(.16,1,.3,1)";
 function revealSurface(node, dx = 0, dy = 6) {
-  if (!reduce) node.animate([{ opacity: 0, transform: `translate(${dx}px,${dy}px)` }, { opacity: 1, transform: "none" }], { duration: 200, easing: motionEase });
+  // 同一内容快速重开从当前画面接续，取消上一段动画，不叠加多个 transform。
+  const previous = node.getAnimations().filter(a => a.id === "surface-reveal"), current = getComputedStyle(node);
+  const start = {opacity:previous.length ? current.opacity : 0,transform:previous.length ? current.transform : `translate(${dx}px,${dy}px)`};
+  previous.forEach(a => a.cancel());
+  if (!reduce) { const animation = node.animate([start,{opacity:1,transform:"none"}], {duration:200,easing:motionEase}); animation.id = "surface-reveal"; }
 }
 // 空会话把欢迎语和输入框视为一个整体；首条内容出现时用FLIP保留输入框移动的连续性。
 const chatSurface = $("chat-workspace").querySelector(".chat");
@@ -672,14 +742,12 @@ function syncEmptyChat() {
   }
 }
 new MutationObserver(syncEmptyChat).observe($("log"), { childList: true });
-let workspaceMotion = [];
 const workspaceNode = (name) => name === "chat" ? $("chat-workspace") : name === "files" ? $("files-workspace") : $("utility-panel");
 function transitionWorkspace(previous, next) {
   const to = workspaceNode(next);
-  workspaceMotion.forEach((a) => a.cancel()); workspaceMotion = [];
-  // 只切换现有节点，不叠加两张页面；保留输入、消息和编辑器实例。
-  [$("chat-workspace"), $("files-workspace"), $("utility-panel")].forEach((node) => { node.hidden = node !== to; node.inert = false; node.style.pointerEvents = ""; });
-  if (previous !== next && !reduce) workspaceMotion = [to.animate([{ opacity: .65, transform: "translateY(4px)" }, { opacity: 1, transform: "none" }], { duration: 160, easing: motionEase })];
+  // 逻辑状态立即交接；CSS 只保留短暂退场画面，输入、消息和编辑器实例均不重建。
+  [$("chat-workspace"), $("files-workspace"), $("utility-panel")].forEach((node) => { node.hidden = node !== to; node.inert = node !== to; node.style.pointerEvents = ""; });
+  if (previous !== next && workspaceNode(previous) === to) revealSurface(to, 0, 4);
 }
 let workspace = "chat";
 const pageScrollPositions = new Map();
@@ -737,8 +805,8 @@ function setRecentCollapsed(collapsed, persist = false, animated = persist) {
 }
 try { recentCollapsed = localStorage.getItem("mo-harness-recent-collapsed") === "true"; } catch (_) {}
 setRecentCollapsed(recentCollapsed);
-// 鼠标点击使用短过渡；键盘操作、初始化和减少动态效果直接落到最终状态。
-$("recent-toggle").onclick = (event) => setRecentCollapsed(!recentCollapsed, true, event.detail > 0);
+// 鼠标及键盘开合使用同样的短过渡；初始化和减少动态效果直接落到最终状态。
+$("recent-toggle").onclick = () => setRecentCollapsed(!recentCollapsed, true, true);
 motionPreference.addEventListener("change", () => { if (reduce) setRecentCollapsed(recentCollapsed); });
 let monacoApi = null, fileRenderVersion = 0, wordWrap = true;
 const fileViews = new Map();
@@ -842,7 +910,7 @@ function setWorkspace(next) {
   document.querySelectorAll("[data-workspace]").forEach((button) => { const active = button.dataset.workspace === next; button.classList.toggle("active", active); if (active) button.setAttribute("aria-current", "page"); else button.removeAttribute("aria-current"); });
   $("fold").setAttribute("aria-expanded", String(next === "files"));
   // 可见导航保持焦点；内容控件被隐藏时才将焦点交给目标页。
-  if (previousFocus !== document.body && !previousFocus.getClientRects().length) {
+  if (previousFocus !== document.body && (previousFocus.closest("[inert]") || !previousFocus.getClientRects().length)) {
     (next === "chat" ? $("input") : next === "files" ? view === "result" ? $("result") : $("viewer") : $("panel-title")).focus();
   }
   if (workspaceNode(next) === $("utility-panel")) $("utility-panel").querySelector(".utility-scroll").scrollTop = pageScrollPositions.get(next) || 0;
@@ -871,11 +939,18 @@ document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); closeChoice(); return; }
     if (e.key === "Tab") closeChoice();
   } else if (e.key === "Escape" && $("files-workspace").classList.contains("show-tree") && innerWidth <= 720) {
-    e.preventDefault(); e.stopImmediatePropagation(); $("files-workspace").classList.remove("show-tree"); $("file-tree-toggle").setAttribute("aria-expanded", "false"); $("file-tree-toggle").focus();
+    e.preventDefault(); e.stopImmediatePropagation(); setFileTree(false, true);
   }
 }, true);
-$("file-tree-toggle").onclick = () => { const shown = $("files-workspace").classList.toggle("show-tree"); $("file-tree-toggle").setAttribute("aria-expanded", String(shown)); if (shown) revealSurface(document.querySelector(".file-explorer"), -10, 0); };
-$("close-file-tree").onclick = () => { $("files-workspace").classList.remove("show-tree"); $("file-tree-toggle").setAttribute("aria-expanded", "false"); $("file-tree-toggle").focus(); };
+// 关闭、Esc、外部点击共用同一交接；窄窗退场目录立即退出键盘导航，宽窗恢复常驻目录。
+function syncFileTreeInteraction() { document.querySelector(".file-explorer").inert = innerWidth <= 720 && !$("files-workspace").classList.contains("show-tree"); }
+function setFileTree(shown, restoreFocus = false) {
+  $("files-workspace").classList.toggle("show-tree", shown); $("file-tree-toggle").setAttribute("aria-expanded", String(shown));
+  syncFileTreeInteraction(); if (restoreFocus) $("file-tree-toggle").focus();
+}
+$("file-tree-toggle").onclick = () => setFileTree(!$("files-workspace").classList.contains("show-tree"));
+$("close-file-tree").onclick = () => setFileTree(false, true);
+window.addEventListener("resize", syncFileTreeInteraction); syncFileTreeInteraction();
 document.querySelector(".explorer-scrim").onclick = $("close-file-tree").onclick;
 $("code-wrap").onclick = () => { wordWrap = !wordWrap; $("code-wrap").setAttribute("aria-pressed", String(wordWrap)); $("code-wrap").textContent = wordWrap ? "自动换行" : "不换行"; $("viewer").classList.toggle("src-wrap", wordWrap); if (editor) editor.updateOptions({ wordWrap: wordWrap ? "on" : "off" }); };
 /* 统一轻菜单：仅代理原 select/change 与展示动作，不添加后端命令。 */
@@ -925,7 +1000,6 @@ function openChoice(anchor, title, items) {
   draw();
   choice.showPopover(); anchor.setAttribute("aria-expanded", "true"); placeChoice();
   (list.querySelector('[aria-checked="true"]') || list.querySelector("button"))?.focus();
-  if (!reduce) choice.animate([{ opacity: 0, transform: "translateY(4px)" }, { opacity: 1, transform: "none" }], { duration: 130, easing: "ease-out" });
 }
 choice.addEventListener("keydown", (e) => {
   e.stopPropagation();
@@ -1014,7 +1088,7 @@ function placeUsage() {
 }
 contextTrigger.onclick = () => {
   if (usagePopover.matches(":popover-open")) { closeUsage(); return; }
-  closeWorkspaceMenu(false); closeChoice(false); hideMenu(); usagePopover.showPopover(); placeUsage(); revealSurface(usagePopover, -6, 0);
+  closeWorkspaceMenu(false); closeChoice(false); hideMenu(); usagePopover.showPopover(); placeUsage();
   contextTrigger.setAttribute("aria-expanded", "true"); $("close-usage").focus();
 };
 $("close-usage").onclick = () => closeUsage();
@@ -1028,7 +1102,7 @@ document.addEventListener("pointerdown", (e) => {
   if (choice.matches(":popover-open") && !choice.contains(e.target) && !choiceAnchor?.contains(e.target)) closeChoice(false);
   if (usagePopover.matches(":popover-open") && !usagePopover.contains(e.target) && !contextTrigger.contains(e.target)) closeUsage(false);
   if (innerWidth <= 720 && $("files-workspace").classList.contains("show-tree") && !e.target.closest(".file-explorer, #file-tree-toggle")) {
-    $("files-workspace").classList.remove("show-tree"); $("file-tree-toggle").setAttribute("aria-expanded", "false");
+    setFileTree(false);
   }
 });
 // 本地菜单复用设置节点：开关不改变右侧页面，也不触碰会话草稿。
@@ -1048,7 +1122,7 @@ function toggleWorkspaceMenu() {
   if (menu.matches(":popover-open")) { closeWorkspaceMenu(); return; }
   closeChoice(false); closeUsage(false); hideMenu(); hideTooltip();
   menu.showPopover(); $("nav-settings").setAttribute("aria-expanded", "true"); placeWorkspaceMenu();
-  $("theme-toggle").focus(); revealSurface(menu, 0, 4);
+  $("theme-toggle").focus();
 }
 $("nav-settings").onclick = toggleWorkspaceMenu;
 $("close-workspace-menu").onclick = () => closeWorkspaceMenu();
@@ -1260,7 +1334,7 @@ async function showFile(key, focusTab = false) {
 // 这里只发送 open 请求；服务端 read_file 的返回通过 FileContent 进入 fileContent()。
 function openFile(path) {
   const previousFocus = document.activeElement;
-  setWorkspace("files"); $("files-workspace").classList.remove("show-tree"); $("file-tree-toggle").setAttribute("aria-expanded", "false");
+  setWorkspace("files"); setFileTree(false);
   if (previousFocus !== document.body && !previousFocus.getClientRects().length) $("viewer").focus();
   setLive(false, "读取中"); send({ type: "open", path });
 }
@@ -1387,11 +1461,18 @@ function tableRule(line) {
 // 复制只在显式点击后写剪贴板；权限不可用时选中文本，提供手动复制路径。
 function codeBlock(target, text, language) {
   const block = el("div", "codeblock"), header = el("header"), pre = el("pre"), code = el("code", null, text);
-  const copy = el("button", "copy-code", "复制代码"); copy.type = "button"; copy.setAttribute("aria-label", "复制代码");
+  const copy = el("button", "copy-code"); copy.type = "button";
+  const copyPath = "M9 8h11v13H9zM5 16H3V3h12v2";
+  // 所有反馈保持图标；中文提示供悬浮和读屏使用，避免复制后按钮又变回文字。
+  const showCopyState = (label, copied = false) => {
+    copy.replaceChildren(outlineIcon(copied ? "m5 12 4 4L19 6" : copyPath));
+    copy.title = label; copy.dataset.tooltip = label; copy.setAttribute("aria-label", label);
+  };
+  showCopyState("复制代码"); let resetTimer = null;
   copy.onclick = async () => {
-    try { await navigator.clipboard.writeText(text); copy.textContent = "已复制"; }
-    catch (e) { const range = document.createRange(); range.selectNodeContents(code); const selection = window.getSelection(); selection.removeAllRanges(); selection.addRange(range); copy.textContent = "已选中，请手动复制"; }
-    setTimeout(() => { copy.textContent = "复制代码"; }, 2200);
+    try { await navigator.clipboard.writeText(text); showCopyState("已复制", true); }
+    catch (e) { const range = document.createRange(); range.selectNodeContents(code); const selection = window.getSelection(); selection.removeAllRanges(); selection.addRange(range); showCopyState("已选中，请手动复制"); }
+    clearTimeout(resetTimer); resetTimer = setTimeout(() => showCopyState("复制代码"), 2200);
   };
   header.append(el("span", null, language || "代码"), copy); pre.append(code); block.append(header, pre); target.append(block);
 }
@@ -1459,8 +1540,10 @@ function renderBlocks(target, lines, depth = 0) {
   }
 }
 function renderMarkdown(target, text) {
-  target.replaceChildren(); target.classList.add("prose");
-  renderBlocks(target, String(text || "").replace(/\r\n?/g, "\n").split("\n"));
+  // 先在脱离页面的片段中组装，再一次替换，避免组装期间把已显示回复清空或截短。
+  const fragment = document.createDocumentFragment();
+  renderBlocks(fragment, String(text || "").replace(/\r\n?/g, "\n").split("\n"));
+  target.classList.add("prose"); target.replaceChildren(fragment);
 }
 // 新用户消息打断当前助手文本和推理块，后续增量创建新的容器。
 function userMessage(text, view = mainChat, timing = null) {
@@ -1568,8 +1651,10 @@ function assistantText(text, view = mainChat) {
     view.current = add(row, view); view.current.dataset.raw = "";
   }
   view.current.dataset.raw += text;
-  const stick = atBottom(view); renderMarkdown(view.current.querySelector(".assistant-body"), view.current.dataset.raw); renderReplyTiming(view.current);
-  if (stick) view.log.scrollTop = view.log.scrollHeight;
+  const stick = atBottom(view), scrollTop = view.log.scrollTop;
+  renderMarkdown(view.current.querySelector(".assistant-body"), view.current.dataset.raw); renderReplyTiming(view.current);
+  // 原本在底部才跟随新内容；手动阅读上文时保留位置，主／子会话使用相同规则。
+  view.log.scrollTop = stick ? view.log.scrollHeight : scrollTop;
 }
 // 只使用服务端的整轮时钟；不把每段正文或每个工具当成独立任务。
 function makeReplyTiming(data) {
@@ -1851,6 +1936,23 @@ function drawAgents() {
   if (scene) scene.setAgents();
 }
 // 文件点击发送 open；目录展开时发送 tree 并创建带 data-path 的子列表，收起时移除。
+// 目录数据异步到达，无法只靠 auto 高度触发 CSS 过渡；保留每个列表的当前动画处理反向开合。
+const treeMotions = new WeakMap();
+function animateTreeList(list, close = false, fromHeight = null) {
+  const height = fromHeight ?? list.getBoundingClientRect().height, opacity = getComputedStyle(list).opacity;
+  treeMotions.get(list)?.cancel(); treeMotions.delete(list);
+  if (reduce) { if (close) list.remove(); return; }
+  const animation = list.animate([{blockSize:height + "px",opacity},{blockSize:(close ? 0 : list.scrollHeight) + "px",opacity:close ? 0 : 1}], {duration:close ? 160 : 220,easing:motionEase,fill:"both"});
+  treeMotions.set(list, animation);
+  animation.onfinish = () => {
+    // 旧退场被重新打开替代后，不得删除当前显示的目录；完成后归还自然高度以接收新内容。
+    if (treeMotions.get(list) !== animation) return;
+    treeMotions.delete(list); if (close) list.remove(); animation.cancel();
+  };
+}
+motionPreference.addEventListener("change", () => {
+  if (reduce) document.querySelectorAll(".tree li>ul").forEach(list => treeMotions.get(list)?.finish());
+});
 function treeNode(entry) {
   const li = el("li"), button = el("button", entry.dir ? "dir" : "file"); button.type = "button";
   button.dataset.path = entry.path; button.title = entry.path;
@@ -1864,22 +1966,78 @@ function treeNode(entry) {
   button.onclick = () => {
     const open = button.classList.toggle("open"); button.setAttribute("aria-expanded", String(open));
     const child = li.querySelector("ul");
-    if (!open) { if (child) child.remove(); return; }
-    const list = el("ul"); list.dataset.path = entry.path; li.append(list); send({ type: "tree", path: entry.path });
+    if (!open) {
+      if (child) {
+        child.inert = true; child.setAttribute("aria-hidden", "true"); animateTreeList(child, true);
+      }
+      return;
+    }
+    const list = child || el("ul"); list.inert = false; list.removeAttribute("aria-hidden");
+    list.dataset.path = entry.path; if (!child) li.append(list);
+    if (child) animateTreeList(list);
+    send({ type: "tree", path: entry.path });
   };
   return li;
 }
-// 目录回复按 path 定位容器；若目录已经收起且容器消失，则忽略该回复。
+// 目录回复按 path 定位容器；已收起的退场列表不再接收迟到回复。
 function treeLoaded(e) {
   const list = e.path === "" ? $("treeroot") : document.querySelector(`#treeroot ul[data-path="${CSS.escape(e.path)}"]`);
-  if (!list) return;
+  if (!list || list.inert) return;
+  const animated = !reduce && list.parentElement.tagName === "LI";
+  const beforeHeight = animated ? list.getBoundingClientRect().height : 0;
   list.replaceChildren(...e.entries.map(treeNode));
   if (!e.entries.length) list.append(el("li", "empty", "（空）"));
+  if (animated) animateTreeList(list, false, beforeHeight);
 }
 
 /* ---------------- 子智能体：以独立聊天视图复用主会话渲染器 ---------------- */
 const childRuns = new Map(), childSelection = new Map();
 let selectedChild = "";
+const childDivider = $("child-divider"), childWorkspace = $("chat-workspace");
+let childSplit = .35, childDragId = null;
+// 将主面板比例转换成 Grid 权重；只改变当前页面布局，不写入会话或工具状态。
+function setChildSplit(fraction = childSplit) {
+  // 手柄入场时尚未达到最终宽度，约束始终按目标的 12px 计算。
+  const available = childWorkspace.clientWidth - 12;
+  if (!childDivider.getClientRects().length || available <= 0) return;
+  const min = 300 / available, max = 1 - 340 / available;
+  if (min > max) return;
+  childSplit = Math.max(min, Math.min(max, fraction));
+  childWorkspace.style.setProperty("--main-chat-share", `${childSplit * 100}fr`);
+  childWorkspace.style.setProperty("--child-chat-share", `${(1 - childSplit) * 100}fr`);
+  childDivider.setAttribute("aria-valuemin", String(Math.round(min * 100)));
+  childDivider.setAttribute("aria-valuemax", String(Math.round(max * 100)));
+  childDivider.setAttribute("aria-valuenow", String(Math.round(childSplit * 100)));
+}
+// 释放、取消、关闭面板或切到窄布局都结束拖拽，避免光标和禁止选中文本的样式残留。
+function endChildResize() {
+  const pointerId = childDragId; childDragId = null;
+  document.body.classList.remove("child-resizing");
+  if (pointerId !== null && childDivider.hasPointerCapture(pointerId)) childDivider.releasePointerCapture(pointerId);
+}
+childDivider.addEventListener("pointerdown", (event) => {
+  if (event.button !== 0 || !event.isPrimary) return;
+  event.preventDefault(); childDragId = event.pointerId;
+  childDivider.setPointerCapture(event.pointerId); childDivider.focus({preventScroll:true});
+  document.body.classList.add("child-resizing");
+});
+childDivider.addEventListener("pointermove", (event) => {
+  if (childDragId !== event.pointerId) return;
+  const bounds = childWorkspace.getBoundingClientRect(), width = childDivider.offsetWidth;
+  // 指针对应分隔条中心；扣除手柄列后再计算左右阅读区比例。
+  setChildSplit((event.clientX - bounds.left - width / 2) / (bounds.width - width));
+});
+["pointerup", "pointercancel", "lostpointercapture"].forEach(type => childDivider.addEventListener(type, endChildResize));
+childDivider.addEventListener("keydown", (event) => {
+  const fraction = ({ArrowLeft:childSplit - .02, ArrowRight:childSplit + .02, Home:0, End:1})[event.key];
+  if (fraction === undefined) return;
+  event.preventDefault(); setChildSplit(fraction);
+});
+childDivider.addEventListener("dblclick", () => setChildSplit(.35));
+new ResizeObserver(() => {
+  if (!childDivider.getClientRects().length) endChildResize();
+  else setChildSplit();
+}).observe(childWorkspace);
 const agentIcon = "M12 3v4M5 7h14v13H5zM8 12h2m4 0h2M9 16h6";
 function childStatus(run) {
   if (approvals.some(a => a.agent_run_id === run.run_id)) return "等待确认";
@@ -1939,14 +2097,16 @@ function openChild(id, focus = false) {
   selectedChild = id; childSelection.set(session, id);
   const oldLog = $("child-log"); oldLog.removeAttribute("id"); run.view.log.id = "child-log"; oldLog.replaceWith(run.view.log);
   $("child-name").textContent = run.agent; $("child-model").textContent = run.model;
-  $("child-chat").hidden = false; $("chat-workspace").classList.add("has-child");
+  $("child-chat").hidden = false; $("child-chat").inert = false; $("chat-workspace").classList.add("has-child");
+  setChildSplit();
   flushChild(run); childRuns.forEach(syncChildBadge); showApproval();
   // 键盘进入时提供返回焦点；鼠标或审批到达时不抢焦点，也不强行显示关闭按钮焦点框。
   if (focus) $("close-child").focus({preventScroll:true});
 }
 function closeChild(restoreFocus = true) {
+  endChildResize();
   const run = childRuns.get(selectedChild); selectedChild = ""; childSelection.delete(session);
-  $("child-chat").hidden = true; $("chat-workspace").classList.remove("has-child");
+  $("child-chat").hidden = true; $("child-chat").inert = true; $("chat-workspace").classList.remove("has-child");
   childRuns.forEach(syncChildBadge); showApproval();
   if (restoreFocus) run?.badge.focus({preventScroll:true});
 }
@@ -1959,9 +2119,10 @@ function childEvent(e) {
   if (selectedChild === run.run_id) flushChild(run);
 }
 function restoreChildren(s) {
+  endChildResize();
   const wanted = childSelection.get(session);
   selectedChild = ""; childRuns.clear();
-  $("child-chat").hidden = true; $("chat-workspace").classList.remove("has-child");
+  $("child-chat").hidden = true; $("child-chat").inert = true; $("chat-workspace").classList.remove("has-child");
   (s.subagents || []).forEach(registerChild);
   if (wanted && childRuns.has(wanted)) openChild(wanted);
 }
@@ -1973,14 +2134,16 @@ function visibleApproval() {
 /* ---------------- 审批：主／子智能体统一在主输入框上方停靠操作条 ---------------- */
 // 每次只显示队首审批；计划审批不提供 always，修改审批将服务端 diff 展开到代码区。
 function showApproval() {
-  const dock = $("approval-dock"); dock.replaceChildren(); dock.hidden = true;
+  const dock = $("approval-dock");
   if (selectedChild && childRuns.has(selectedChild)) flushChild(childRuns.get(selectedChild));
   drawAgents(); syncTab();
   $("approval-count").hidden = !approvals.length;
   $("approval-count").textContent = String(approvals.length);
   $("brand").setAttribute("aria-label", approvals.length ? `返回当前对话，${approvals.length} 项操作待确认` : "MO-Harness，返回当前对话");
   childRuns.forEach(syncChildBadge);
-  const request = visibleApproval(); if (!request) return;
+  const request = visibleApproval();
+  // 关闭后保留旧画面完成退场，但立即 inert；请求 ID 核对继续由 answer 负责。
+  if (!request) { dock.hidden = true; dock.inert = true; return; }
   const view = request.agent_run_id ? childRuns.get(request.agent_run_id)?.view : mainChat;
   if (view) {
     // 审批已独立停靠主输入框；显示、刷新或切换队首都不打断所属对话的连续工具组。
@@ -2009,7 +2172,7 @@ function showApproval() {
     const details = el("details", "approval-plan"), plan = el("div");
     renderMarkdown(plan, input.plan); details.append(el("summary", null, "查看计划"), plan); card.append(details);
   }
-  dock.append(card); dock.hidden = false;
+  dock.replaceChildren(card); dock.hidden = false; dock.inert = false;
 }
 // 先移除队首和对应预览，再发送原始答案值 yes/always/no，并显示下一项审批。
 function answer(value, requestId = approvals[0]?.id) {
@@ -2171,7 +2334,7 @@ function switchTo(id, snapshot = null) {
   composerDrafts.set(session, input.value);
   // 新 State 到达前撤下旧审批，避免在新会话 ID 下回答上一个会话的请求。
   approvals.length = 0; selectedChild = ""; childRuns.clear();
-  $("child-chat").hidden = true; $("chat-workspace").classList.remove("has-child"); showApproval();
+  endChildResize(); $("child-chat").hidden = true; $("child-chat").inert = true; $("chat-workspace").classList.remove("has-child"); showApproval();
   setWorkspace("chat"); session = id; openFiles.clear(); fileViews.clear(); textFileViews.clear(); activeFile = ""; showFile(""); renderSessions();
   if (snapshot) loadState(snapshot); else send({ type: "state" });
   restoreComposer(composerDrafts.get(id) || "");
@@ -2410,8 +2573,9 @@ function drawMenu() {
   syncSubmit();
   const v = input.value; if (!v.startsWith("/") || /\s/.test(v)) { hideMenu(); return; }
   const q = v.slice(1).toLowerCase(); shown = SLASH.filter(([c]) => c.startsWith(q)); sel = Math.min(sel, Math.max(0, shown.length - 1));
-  menu.hidden = !shown.length; menu.replaceChildren(); input.setAttribute("aria-expanded", String(!!shown.length));
+  menu.hidden = !shown.length; input.setAttribute("aria-expanded", String(!!shown.length));
   if (!shown.length) { input.removeAttribute("aria-activedescendant"); return; }
+  menu.replaceChildren();
   shown.forEach(([c, d], i) => {
     const row = el("div", i === sel ? "sel" : ""); row.id = "command-option-" + i; row.setAttribute("role", "option"); row.setAttribute("aria-selected", String(i === sel));
     row.append(el("b", null, "/" + c), el("span", null, d));

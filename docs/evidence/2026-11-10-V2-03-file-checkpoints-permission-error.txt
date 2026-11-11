@@ -1,0 +1,12 @@
+2026-11-10，D:/My/MO-Harness，Windows PowerShell，默认沙箱首次运行。
+以下为终端错误摘要；完整首次输出保留在本次聊天的执行记录中。
+
+三个场景均在 pytest 创建本次 basetemp 时 setup error，场景正文没有执行：
+test_send_tracks_real_edit_write_and_rewinds_bytes_in_reverse_order
+test_rewind_rejects_later_external_content_and_keeps_snapshot
+test_resume_stops_when_rewind_changed_file_but_completion_commit_failed
+
+os.mkdir('D:/My/MO-Harness/.local/test-tmp/v2-03-files-20261110-01')
+PermissionError: [WinError 5] 拒绝访问
+3 errors in 0.42s
+进程退出码：1。

@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import uuid
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -37,13 +38,20 @@ def project_slug(cwd: Path) -> str:
 
 
 class Transcript:
-    def __init__(self, path: Path, session_id: str, cwd: Path) -> None:
+    def __init__(
+        self,
+        path: Path,
+        session_id: str,
+        cwd: Path,
+        *,
+        last_uuid: str | None = None,
+    ) -> None:
         # path 决定文件位置，session_id 标识会话，cwd 写入每条消息的元数据。
         self.path = path
         self.session_id = session_id
         self.cwd = cwd
         # 记录上一条消息的 UUID，供下一条消息的 parentUuid 建立关联。
-        self._last_uuid: str | None = None
+        self._last_uuid: str | None = last_uuid
         # 此时只创建父目录；首次 append()/note() 才会创建 JSONL 文件。
         path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -121,14 +129,9 @@ def usage_to_anthropic(usage: dict[str, Any] | None) -> dict[str, int]:
     }
 
 
-def load_messages(path: Path) -> list[Message]:
-    """从转录文件重建模型可见的消息历史。
-
-    跳过无效记录：会话在写入过程中被终止，可能留下不完整的最后一行。
-    逐行读取，避免为长日志再创建一份完整文本副本。
-    """
-    messages: list[Message] = []
-    # UTF-8 解码错误用替代字符表示；文件打不开等 I/O 异常仍向外抛出。
+def iter_message_records(path: Path) -> Iterator[tuple[dict[str, Any], Message]]:
+    """逐条读取有效消息，并把原外层身份与消息正文一起交给恢复消费者。"""
+    # 不把 UUID 放进 Message.extra，避免将框架身份混入模型正文或扩展字段。
     with path.open(encoding="utf-8", errors="replace") as handle:
         for raw in handle:
             if not raw.strip():
@@ -136,13 +139,8 @@ def load_messages(path: Path) -> list[Message]:
             try:
                 entry = json.loads(raw)
             except json.JSONDecodeError:
-                # 崩溃可能留下写到一半的行，跳过它并继续读取后续记录。
                 continue
-            # 只恢复用户和助手消息，system 说明及不符合顶层结构的记录被跳过。
-            if not isinstance(entry, dict) or entry.get("type") not in (
-                "user",
-                "assistant",
-            ):
+            if not isinstance(entry, dict) or entry.get("type") not in ("user", "assistant"):
                 continue
             body = entry.get("message")
             if not isinstance(body, dict):
@@ -150,26 +148,24 @@ def load_messages(path: Path) -> list[Message]:
             content = body.get("content")
             if not isinstance(content, (str, list)):
                 continue
-            if entry.get("isCompactSummary"):
-                # 摘要成为新的历史起点；检查结构有效之后才清空旧历史。
-                messages = []  # 压缩前的所有内容已被其摘要替换
-            # model、usage 等正文扩展字段保留，外层时间戳和 UUID 不放进 Message。
             extra = {
-                key: value
-                for key, value in body.items()
+                key: value for key, value in body.items()
                 if key not in ("role", "content")
             }
-            messages.append(
-                Message(
-                    # 原版以外层 type 确定角色，而不是采用正文中可能冲突的 role。
-                    entry["type"],
-                    content,
-                    bool(entry.get("isMeta")),
-                    extra,
-                )
+            yield entry, Message(
+                entry["type"], content, bool(entry.get("isMeta")), extra,
             )
-    # 恢复出的调用可能尚无结果，补齐错误结果后再交给模型使用。
+
+
+def load_messages(path: Path) -> list[Message]:
+    """兼容普通日志恢复；摘要裁剪后仍使用原缺结果修复规则。"""
+    messages: list[Message] = []
+    for entry, message in iter_message_records(path):
+        if entry.get("isCompactSummary"):
+            messages = []
+        messages.append(message)
     return repair_history(messages)
+
 
 
 def repair_history(messages: list[Message]) -> list[Message]:

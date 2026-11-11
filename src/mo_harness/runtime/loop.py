@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -45,11 +46,22 @@ from mo_harness.extensions.skills import (
     skills_prompt,
 )
 from mo_harness.providers.client import Provider, ProviderError
+from mo_harness.runtime.executor import (
+    check_tool_permission,
+    merge_pretool_permission,
+    request_tool_approval,
+    run_posttool_hook,
+    run_tool_call,
+)
+from mo_harness.runtime.recovery import recover_history
 from mo_harness.security import processes
 from mo_harness.security.hooks import HookEngine, load_registrations
 from mo_harness.security.permissions import Permissions, load_extra_deny
 from mo_harness.security.sandbox import Sandbox
+from mo_harness.storage.execution_store import ExecutionConflict, ExecutionStore, ExecutionStoreError
+from mo_harness.storage.task_store import TaskStore
 from mo_harness.storage.transcript import Transcript, load_messages, usage_to_anthropic
+from mo_harness.tasks.models import ContractError, InvocationStatus, JsonObject, TaskStatus, ToolInvocation
 from mo_harness.tools import Tool, ToolContext, ToolResult, default_tools
 from mo_harness.tools.search import ToolSearch
 
@@ -119,6 +131,8 @@ class Session:
         commands: dict[str, Command] | None = None,
         agents: dict[str, Agent] | None = None,
         models: dict[str, ModelSpec] | None = None,
+        resume_execution: ExecutionStore | None = None,
+        resume_session_id: str | None = None,
     ) -> None:
         # 保留选择项目时的入口名称供权限检查；执行仍使用解析后的真实目录。
         # absolute 不消除目录联接或符号链接的名称，解析失败仍向外传播。
@@ -152,15 +166,42 @@ class Session:
         if self.agents and tools is None:
             self.tools["Task"] = TaskTool(self.agents, self.run_agent)
         self._sessions_dir = sessions_dir
-        # 恢复会话也创建新的 Transcript，随后把恢复的消息追加到新日志。
-        self.transcript = Transcript.create(self.cwd, sessions_dir)
         self.resumed = resume_from is not None
-        # 这里只恢复消息历史，不额外恢复 todos、plan 或工具外部副作用。
-        self.messages: list[Message] = load_messages(resume_from) if resume_from else []
-        if resume_from:
-            self.transcript.note("resumed", f"接续 {resume_from.name}")
-            for message in self.messages:
-                self.transcript.append(message)
+        self.messages: list[Message]
+        if resume_execution is not None or resume_session_id is not None:
+            if (
+                resume_from is None
+                or resume_execution is None
+                or resume_session_id is None
+            ):
+                raise ContractError("受管理恢复必须同时指定原转录、Session ID 和存储")
+            # 核对在 Transcript、Hook 及模型启动之前完成；异常时不续写原日志。
+            self.messages, last_uuid, tail_result = recover_history(
+                resume_from,
+                execution=resume_execution,
+                session_id=resume_session_id,
+                requested_cwd=self.requested_cwd,
+                cwd=self.cwd,
+            )
+            # 继续同一持久会话与原消息链，不创建新身份或复制旧授权。
+            self.transcript = Transcript(
+                resume_from.resolve(),
+                resume_session_id,
+                self.cwd,
+                last_uuid=last_uuid,
+            )
+            if tail_result is not None:
+                # 内存历史已有此消息，只补写原日志，不能再通过 _add 重复加入。
+                self.transcript.append(tail_result)
+            self.transcript.note("resumed", f"核对持久事实后接续 {resume_from.name}")
+        else:
+            # 普通日志恢复保留创建新转录的既有行为，不自动接入受管理执行。
+            self.transcript = Transcript.create(self.cwd, sessions_dir)
+            self.messages = load_messages(resume_from) if resume_from else []
+            if resume_from:
+                self.transcript.note("resumed", f"接续 {resume_from.name}")
+                for message in self.messages:
+                    self.transcript.append(message)
         # 计量器使用当前模型预算；密钥环境变量名加入共享过滤集合。
         self.meter = ContextMeter(model.context_window, model.soft_budget)
         HARNESS_SECRET_ENV.update(spec.key_env for spec in self.models.values())
@@ -544,12 +585,55 @@ class Session:
 
     # ------------------------------------------------------------------ 轮次
 
-    async def send(self, prompt: str) -> ev.TurnEnded:
-        """以可取消任务的方式运行一轮。``cancel()`` 可从另一任务停止本轮。"""
+    async def send(
+        self,
+        prompt: str,
+        *,
+        execution: ExecutionStore | None = None,
+        task_id: str | None = None,
+        attempt_id: str | None = None,
+    ) -> ev.TurnEnded:
+        """运行普通或显式受管理轮次；cancel() 仍取消本轮执行任务。"""
         if self._close_task is not None:
             raise RuntimeError("会话正在关闭或已经关闭")
-        # 保存本轮任务，供界面或父调用链通过 cancel() 请求取消。
-        self._turn_task = asyncio.create_task(self._turn(prompt))
+        # 同一 Session 共享消息和取消目标，不能让第二轮覆盖正在运行的轮次。
+        if self._turn_task is not None and not self._turn_task.done():
+            raise RuntimeError("当前 Session 已有轮次正在运行")
+        if execution is None:
+            if task_id is not None or attempt_id is not None:
+                raise ContractError("Task／Attempt 必须与 ExecutionStore 一起传入")
+        else:
+            if (
+                not isinstance(task_id, str) or not task_id.strip()
+                or not isinstance(attempt_id, str) or not attempt_id.strip()
+            ):
+                raise ContractError("受管理轮次必须显式指定 Task／Attempt")
+            # 在提示词 Hook 或模型请求之前，核对真实任务、会话和尝试归属。
+            tasks = TaskStore(execution.database)
+            task = tasks.get_task(task_id)
+            if (
+                task is None or task.session_id != self.transcript.session_id
+                or task.status not in (TaskStatus.QUEUED, TaskStatus.RUNNING)
+            ):
+                raise ExecutionStoreError("任务不属于当前 Session 或当前状态不允许执行")
+            session = tasks.get_session(task.session_id)
+            if session is None or (
+                Path(session.requested_cwd).absolute() != self.requested_cwd
+                or Path(session.cwd).resolve() != self.cwd
+                or Path(session.transcript_path).resolve() != self.transcript.path.resolve()
+            ):
+                raise ExecutionStoreError("持久会话与当前 Session 的目录或转录不一致")
+            with execution.database.read() as connection:
+                attempt = connection.execute(
+                    "SELECT task_id FROM run_attempts WHERE attempt_id = ?",
+                    (attempt_id,),
+                ).fetchone()
+                if attempt is None or attempt["task_id"] != task_id:
+                    raise ExecutionStoreError("执行尝试不属于当前任务")
+        # 绑定只通过本轮参数向下传递；不创建任务，也不残留到下轮普通输入。
+        self._turn_task = asyncio.create_task(self._turn(
+            prompt, execution=execution, task_id=task_id, attempt_id=attempt_id,
+        ))
         try:
             return await self._turn_task
         except asyncio.CancelledError:
@@ -573,7 +657,14 @@ class Session:
             return True
         return False
 
-    async def _turn(self, prompt: str) -> ev.TurnEnded:
+    async def _turn(
+            self,
+            prompt: str,
+            *,
+            execution: ExecutionStore | None = None,
+            task_id: str | None = None,
+            attempt_id: str | None = None,
+    ) -> ev.TurnEnded:
         # 先通知轮次开始，再执行输入 Hook；被拦截的用户输入不写入历史。
         self.bus.emit(ev.TurnStarted(prompt))
         outcome = await self.hooks.run("UserPromptSubmit", prompt=prompt)
@@ -675,11 +766,21 @@ class Session:
                 "usage": usage_to_anthropic(turn.usage),
             }
             calls = message.tool_uses()
-            self._add(message, stop_reason="tool_use" if calls else "end_turn")
+            # 只有完整助手消息成功写入，才把其真实 UUID 交给工具批次。
+            assistant_uuid = self._add(
+                message, stop_reason="tool_use" if calls else "end_turn"
+            )
 
             if calls:
-                # 工具结果由 _run_tools 写回；正常完成后进入下一次模型请求。
-                cancelled = await self._run_tools(calls, argument_errors)
+                # 顺序批次写回配对结果；正常完成后沿原循环继续请求模型。
+                cancelled = await self._run_tools(
+                    calls,
+                    argument_errors,
+                    execution=execution,
+                    task_id=task_id,
+                    attempt_id=attempt_id,
+                    assistant_uuid=assistant_uuid,
+                )
                 if cancelled:
                     return self._end("cancelled", message.text())
                 if self._stuck:
@@ -760,89 +861,106 @@ class Session:
         self,
         calls: list[Block],
         argument_errors: dict[str, str],
+        *,
+        execution: ExecutionStore | None = None,
+        task_id: str | None = None,
+        attempt_id: str | None = None,
+        assistant_uuid: str | None = None,
     ) -> bool:
-        """按顺序运行工具调用。轮次被取消时返回 True。"""
-        # 同一条助手消息的工具调用按顺序执行，结果先收集到本地列表。
+        """顺序运行普通或受管理批次；取消后配齐消息并返回 True。"""
+        if execution is not None and any(
+            not isinstance(value, str) or not value.strip()
+            for value in (task_id, attempt_id, assistant_uuid)
+        ):
+            raise ContractError("受管理批次缺少 Task／Attempt 或助手消息引用")
+
+        async def run_call(call: Block, index: int, precheck_error: str | None = None) -> ToolResult:
+            # 三个批次分支复用同一份本轮绑定，不把它存入 Session 字段。
+            if execution is None:
+                return await self._run_one_tool(call, argument_errors.get(call["id"]))
+            return await self._run_managed_tool(
+                call, argument_errors.get(call["id"]), execution=execution,
+                task_id=task_id, attempt_id=attempt_id,
+                assistant_uuid=assistant_uuid, call_index=index,
+                precheck_error=precheck_error,
+            )
+
         results: list[Block] = []
         cancelled = False
-
-        for call in calls:
-            # 当前批次已取消时，为剩余调用补错误结果，
-            # 不再发送开始事件或执行工具。
+        for index, call in enumerate(calls):
             if cancelled:
-                results.append(
-                    tool_result_block(call["id"], "工具尚未运行便已中断。", True)
-                )
+                # 没有开始的剩余调用只补配对说明，不伪造执行或拒绝事实。
+                results.append(tool_result_block(call["id"], "工具尚未运行便已中断。", True))
                 continue
-
-            # 开始事件携带模型原始参数；
-            # 它不代表工具已经通过检查并实际运行。
             self.bus.emit(ev.ToolStarted(call["id"], call["name"], call["input"]))
-
-            # 达到重复上限时跳过当前调用，
-            # 并留下标记供 _turn 在批次返回后结束。
             if self._repeats(call):
                 self._stuck = True
                 result = ToolResult(
                     f"未执行：完全相同的调用已连续出现 {self._identical_calls} 次。"
-                    "本轮到此结束。",
-                    True,
+                    "本轮到此结束。", True,
                 )
-                self.bus.emit(
-                    ev.ToolFinished(
-                        call["id"], call["name"], result.content, result.is_error
-                    )
-                )
-                results.append(
-                    tool_result_block(call["id"], result.content, result.is_error)
-                )
+                if execution is not None:
+                    # 护栏拒绝也登记消息意图和 denied；不进入工具 Hook。
+                    result = await run_call(call, index, result.content)
+                self.bus.emit(ev.ToolFinished(call["id"], call["name"], result.content, result.is_error))
+                results.append(tool_result_block(call["id"], result.content, result.is_error))
                 continue
 
-            # 盲改保护只拒绝当前编辑，不直接结束轮次，
-            # 模型仍可改为查看代码。
             if self._blind_fix_blocked(call):
                 note = (
                     f"连续 {self._blind_fixes} 次“编辑后运行”均失败，"
                     "期间没有调用 Read、Grep 或 Glob"
                 )
-                self.bus.emit(
-                    ev.Notice(
-                        "warn",
-                        f"编辑已拒绝：{note}（max_blind_fix_cycles）",
-                    )
-                )
+                self.bus.emit(ev.Notice("warn", f"编辑已拒绝：{note}（max_blind_fix_cycles）"))
                 result = ToolResult(
                     f"未执行：{note}。再次编辑前，请先查看失败的代码、错误位置"
-                    "或环境（配置、已安装的包、环境变量）。",
-                    True,
+                    "或环境（配置、已安装的包、环境变量）。", True,
                 )
+                if execution is not None:
+                    result = await run_call(call, index, result.content)
             else:
                 try:
-                    result = await self._run_one_tool(
-                        call, argument_errors.get(call["id"])
-                    )
+                    result = await run_call(call, index)
                 except asyncio.CancelledError:
-                    # 取消转换为工具错误结果，
-                    # 随后仍补齐本批其余调用的结果。
                     _uncancel()
                     cancelled = True
-                    result = ToolResult("用户已中断；进程已终止。", True)
-
-                # 仅走到单工具分支的调用更新修复循环状态；
-                # 取消结果也进入这里。
+                    if execution is None:
+                        result = ToolResult("用户已中断；进程已终止。", True)
+                    else:
+                        # 取消可能发生在工具之后的 Hook 等待，不能抹掉已确认结果。
+                        invocation = execution.get_message_invocation(
+                            self.transcript.session_id, assistant_uuid, call["id"],
+                        )
+                        saved_result = (
+                            None if invocation is None
+                            else execution.get_tool_result(invocation.invocation_id)
+                        )
+                        if saved_result is not None:
+                            post = execution.get_posttool_run(invocation.invocation_id)
+                            confirmed = post is not None and post.as_dict()["outcome"] is not None
+                            state = "已确认返回" if confirmed else "尚无确认返回"
+                            note = reminder(
+                                f"本轮已中断；工具真实结果已保存，后置 Hook {state}。"
+                                "继续前须核对已保存记录，不要重新执行工具或 Hook。"
+                            )
+                            # 只生成模型配对结果，原始正文和错误标记保持。
+                            result = ToolResult(f"{saved_result.content}\n\n{note}", saved_result.is_error)
+                        elif invocation is None or invocation.status == InvocationStatus.PROPOSED:
+                            result = ToolResult(
+                                "本轮已中断；工具尚未开始执行。前置 Hook／审批如已登记，须先核对。", True,
+                            )
+                        elif invocation.status == InvocationStatus.DENIED:
+                            result = ToolResult("本轮已中断；该调用已明确拒绝，工具未执行。", True)
+                        else:
+                            result = ToolResult(
+                                "本轮已中断；工具执行结果尚未确认。须核对持久记录，不得盲目重试。", True,
+                            )
                 self._track_fix_cycle(call["name"], result.is_error)
 
-            self.bus.emit(
-                ev.ToolFinished(
-                    call["id"], call["name"], result.content, result.is_error
-                )
-            )
-            results.append(
-                tool_result_block(call["id"], result.content, result.is_error)
-            )
+            self.bus.emit(ev.ToolFinished(call["id"], call["name"], result.content, result.is_error))
+            results.append(tool_result_block(call["id"], result.content, result.is_error))
 
-        # 整批结果统一作为 user 消息写回，
-        # 通过 tool_use_id 对应助手的工具调用。
+        # 一条配对 user 消息保持原顺序；写入失败继续上抛，已提交事实不撤销。
         self._add(Message("user", results))
         return cancelled
 
@@ -887,6 +1005,188 @@ class Session:
             elif self._edited_since_run:
                 self._blind_fixes += 1
             self._edited_since_run = False
+
+    async def _run_managed_tool(
+        self,
+        call: Block,
+        argument_error: str | None,
+        *,
+        execution: ExecutionStore,
+        task_id: str,
+        attempt_id: str,
+        assistant_uuid: str,
+        call_index: int,
+        precheck_error: str | None = None,
+    ) -> ToolResult:
+        """为本次新模型调用串接受管理执行；不自动恢复旧调用。
+
+        受信任调用方已写入本会话的完整助手消息，传入 _add 返回的 UUID，
+        并预先建立所属 Task／Attempt；本方法不自动创建任务或保存跨轮次绑定。
+        批次顺序、开始／结束事件和模型结果消息由后续批次调用方负责。
+        """
+        if self._close_task is not None:
+            raise RuntimeError("会话正在关闭或已经关闭")
+        tasks = TaskStore(execution.database)
+        task = tasks.get_task(task_id)
+        if task is None or task.session_id != self.transcript.session_id:
+            raise ExecutionStoreError("受管理调用的任务不属于当前 Session")
+        session = tasks.get_session(task.session_id)
+        if session is None or (
+            Path(session.requested_cwd).absolute() != self.requested_cwd
+            or Path(session.cwd).resolve() != self.cwd
+            or Path(session.transcript_path).resolve() != self.transcript.path.resolve()
+        ):
+            raise ExecutionStoreError("持久会话与当前 Session 的目录或转录不一致")
+        if self.hooks.permission_mode != self.permissions.mode:
+            raise ExecutionStoreError("受管理调用的 Hook 与权限模式不一致")
+
+        name, tool_input = call["name"], dict(call["input"])
+        existing = execution.get_message_invocation(
+            self.transcript.session_id,
+            assistant_uuid,
+            call["id"],
+        )
+        if existing is not None:
+            # 这里只开始新调用；已有结果、审批或未知副作用交恢复路径核对。
+            raise ExecutionConflict("该模型调用已有执行记录，须先核对，不能自动重跑")
+        # 意图与消息位置先同事务保存；失败时不进入任何工具 Hook。
+        intent = execution.record_intent(
+            ToolInvocation(
+                invocation_id=str(uuid.uuid4()),
+                logical_operation_id=str(uuid.uuid4()),
+                task_id=task_id,
+                attempt_id=attempt_id,
+                tool_name=name,
+            ),
+            proposed_input=JsonObject(json.dumps(tool_input, ensure_ascii=False)),
+            message_ref=JsonObject(
+                json.dumps(
+                    {
+                        "assistant_uuid": assistant_uuid,
+                        "tool_use_id": call["id"],
+                        "call_index": call_index,
+                    },
+                    ensure_ascii=False,
+                )
+            ),
+        )
+        def reject(snapshot: ToolInvocation, stage: str, content: str) -> ToolResult:
+            # 八条未执行分支共用写入口，保证先保存拒绝，再返回相同展示文案。
+            # 提交失败继续上抛，不把仍未落盘的拒绝伪装成已完成事实。
+            execution.record_tool_rejection(snapshot, stage=stage, reason=content)
+            return ToolResult(content, True)
+
+        if precheck_error is not None:
+            # 重复调用及盲改护栏的拒绝同样先落盘；不等待 PreToolUse。
+            return reject(intent, "batch_guard", precheck_error)
+        if argument_error:
+            return reject(intent, "argument_error", f"工具未执行：{argument_error}")
+        tool = self.tool_search if name == ToolSearch.name else self.tools.get(name)
+        if tool is None:
+            return reject(intent, "unknown_tool", f"未知工具 {name}；可用：{', '.join(self.tools)}")
+        problem = tool.check(tool_input)
+        if problem:
+            return reject(intent, "input_validation", f"工具未执行：{problem}")
+
+        # 顺序与现有单工具路径一致：原参数校验后才等待 PreToolUse。
+        pre = await self.hooks.run("PreToolUse", tool_name=name, tool_input=tool_input)
+        if pre.input_updates:
+            self.transcript.note(
+                "hook_input",
+                "PreToolUse 输入变换",
+                tool_use_id=call["id"],
+                tool_name=name,
+                original_input=tool_input,
+                updates=pre.input_updates,
+            )
+        self._report(pre, "PreToolUse")
+        if pre.blocked or pre.permission == "deny":
+            reason = pre.reason or pre.permission_reason or "未提供原因"
+            rejected = reject(intent, "pretool", f"已被 PreToolUse Hook 拦截：{reason}")
+            self.bus.emit(ev.HookBlocked("PreToolUse", reason))
+            return rejected
+        if pre.updated_input is not None:
+            tool_input = pre.updated_input
+        problem = tool.check(tool_input)
+        if problem:
+            return reject(
+                intent,
+                "final_input_validation",
+                f"工具未执行：PreToolUse 后参数无效：{problem}",
+            )
+
+        # 最终输入先保存，再用真实工具和本会话权限记录 initial 策略观察。
+        saved = execution.save_final_input(
+            intent.invocation_id,
+            expected_version=intent.version,
+            final_input=JsonObject(json.dumps(tool_input, ensure_ascii=False)),
+        )
+        policy = check_tool_permission(
+            execution,
+            saved.invocation_id,
+            expected_version=saved.version,
+            permissions=self.permissions,
+            tool=tool,
+            source="initial",
+        )
+        decision = merge_pretool_permission(
+            policy,
+            pre,
+            hooks_may_approve=self.settings.hooks_may_approve,
+        )
+        if decision.verdict == "deny":
+            return reject(saved, "policy", decision.reason)
+        approval_ids: tuple[str, ...] = ()
+        if decision.verdict == "ask":
+            doomed = tool.refusal(saved.final_input.as_dict(), self.tool_ctx)
+            if doomed:
+                return reject(saved, "preflight", doomed)
+            approved, approval_ids = await request_tool_approval(
+                execution,
+                saved.invocation_id,
+                expected_version=saved.version,
+                permissions=self.permissions,
+                tool=tool,
+                hooks=self.hooks,
+                approver=self.approver,
+                reason=decision.reason,
+                report=self._report,
+            )
+            if not approved:
+                return reject(
+                    saved,
+                    "approval",
+                    "用户已拒绝此操作。尝试其他方式前请先询问用户。",
+                )
+
+        # 复用已验证入口：本次授权与 running 提交后才执行，返回先保存真实结果。
+        # 取消和存储异常继续传播，本方法不把它们包装成已确认的工具失败。
+        completed, result = await run_tool_call(
+            execution,
+            saved.invocation_id,
+            expected_version=saved.version,
+            permissions=self.permissions,
+            tool=tool,
+            tool_ctx=self.tool_ctx,
+            tool_use_id=call["id"],
+            pre=pre,
+            hooks_may_approve=self.settings.hooks_may_approve,
+            approval_ids=approval_ids,
+        )
+        # 沿用既有成功 UI 顺序；这些回调失败也不能抹掉刚保存的工具结果。
+        if name == "TodoWrite" and not result.is_error:
+            self.bus.emit(ev.TodosUpdated(list(self.tool_ctx.todos)))
+        if name in ("Read", "Write", "Edit") and not result.is_error:
+            self._touch(str(saved.final_input.as_dict().get("file_path") or ""))
+        # 后置开始／返回独立保存，反馈只用于返回给批次调用方的模型结果。
+        return await run_posttool_hook(
+            execution,
+            completed,
+            permissions=self.permissions,
+            hooks=self.hooks,
+            report=self._report,
+            bus=self.bus,
+        )
 
     async def _run_one_tool(
         self,
@@ -1043,7 +1343,7 @@ class Session:
 
     # ---------------------------------------------------------------- 辅助方法
 
-    def _add(self, message: Message, **fields: Any) -> None:
+    def _add(self, message: Message, **fields: Any) -> str:
         # 先把同一个消息对象加入内存历史，再准备日志字段。
         self.messages.append(message)
 
@@ -1056,7 +1356,7 @@ class Session:
 
         # 其余字段（如 isCompactSummary）交给转录层写入顶层。
         # 写入异常继续传播；原版不会回滚刚加入的内存消息。
-        self.transcript.append(message, **fields)
+        return self.transcript.append(message, **fields)
 
     def _touch(self, file_path: str) -> None:
         # 按会话目录解析路径；项目内尽量显示相对路径。
