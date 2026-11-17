@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import os
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator,Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -45,7 +45,10 @@ class Transcript:
         cwd: Path,
         *,
         last_uuid: str | None = None,
+        write_guard: Callable[[], None] | None = None,
     ) -> None:
+        # 后台写入前后核验固定执行身份；普通转录默认不附加检查。
+        self.write_guard = write_guard
         # path 决定文件位置，session_id 标识会话，cwd 写入每条消息的元数据。
         self.path = path
         self.session_id = session_id
@@ -110,7 +113,12 @@ class Transcript:
     def _write(self, entry: dict[str, Any]) -> None:
         # 保持消息字段和 UUID 链逻辑，共享写锁以协调任务事件追加。
         # 文件同步或锁失败继续向上传播，不提前推进 _last_uuid。
+        if self.write_guard is not None:
+            self.write_guard()
         append_jsonl(self.path, entry)
+        if self.write_guard is not None:
+            # 后检查失败不能撤销已写字节，调用方必须停止并保留核对事实。
+            self.write_guard()
 
 
 

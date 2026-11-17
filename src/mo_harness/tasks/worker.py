@@ -1,0 +1,404 @@
+"""显式独立 Worker；首版一次领取一个任务，不自动恢复未知执行。"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import sys
+import time
+from contextlib import aclosing
+from pathlib import Path
+
+from mo_harness.config import (
+    REPO_MODELS, api_key_for, config_dir, load_models, load_secrets, load_settings,
+)
+from mo_harness.extensions.mcp_client import (
+    McpManager, default_mcp_files, load_server_configs,
+)
+from mo_harness.providers.client import OpenAICompatProvider, ProviderError
+from mo_harness.runtime.background_config import capture_runtime
+from mo_harness.runtime.loop import Session
+from mo_harness.runtime.recovery import RecoveryRequired
+from mo_harness.security import processes
+from mo_harness.security.hooks import HookEngine
+from mo_harness.security.windows_job import (
+    join_supervisor_job, supervisor_job_is_alone,
+)
+from mo_harness.storage.database import Database
+from mo_harness.storage.execution_store import ExecutionStore
+from mo_harness.storage.jsonl_io import _locked
+from mo_harness.storage.worker_store import (
+    ExecutionLost, OwnedDatabase, WorkerOwner, answer_human_approval,
+    list_human_approvals, request_cancel,
+)
+from mo_harness.tasks.service import TaskService
+
+
+class BudgetedProvider:
+    def __init__(self, provider, owner):
+        self.provider, self.owner = provider, owner
+
+    async def stream(self, spec, system, messages, tools):
+        # 每次主请求、压缩请求均走同一持久账本；中断保留整个窗口的预留。
+        reserved = spec.context_window
+        try:
+            number = self.owner.reserve_request(reserved)
+        except ExecutionLost:
+            raise
+        except RuntimeError as error:
+            raise ProviderError(str(error)) from error
+        usage = None
+        async with aclosing(
+            self.provider.stream(spec, system, messages, tools)
+        ) as stream:
+            async for chunk in stream:
+                self.owner.action_check()
+                value = chunk.get("usage")
+                if isinstance(value, dict):
+                    parts = (
+                        value.get("prompt_tokens"),
+                        value.get("completion_tokens"),
+                    )
+                    if all(type(n) is int and n >= 0 for n in parts):
+                        usage = sum(parts)
+                yield chunk
+        # 只有流正常结束且返回合法用量才结算；缺失用量不退回预留。
+        if usage is not None:
+            self.owner.settle_request(number, reserved, usage)
+
+
+class OwnedHooks(HookEngine):
+    def __init__(self, original, owner):
+        super().__init__(
+            original.registrations, original.session_id,
+            original.transcript_path, original.cwd,
+            secret_env=original.secret_env,
+        )
+        self.permission_mode = original.permission_mode
+        self.owner = owner
+
+    async def run(self, event, **fields):
+        # 取消后仍允许受保护的 SessionEnd 清理；失效执行权不能启动新 Hook。
+        self.owner.require() if event == "SessionEnd" else self.owner.action_check()
+        return await super().run(event, **fields)
+
+    async def _run_one(self, registration, payload):
+        # 登记覆盖前台和 async Hook；超时、取消或存储失败保持未确认。
+        event = payload["hook_event_name"]
+        self.owner.require() if event == "SessionEnd" else self.owner.action_check()
+        self.owner.hook_started(event)
+        result = await super()._run_one(registration, payload)
+        self.owner.hook_finished(event, result[1])
+        return result
+
+class WaitingApprover:
+    def __init__(self, owner):
+        self.owner = owner
+
+    async def ask(self, name, tool_input, reason):
+        # 普通提问没有工具审批 ID，不能消费工具回答来批准提问或解除规划模式。
+        # 保留等待；由外层心跳循环消费取消及总时限，不制造回答。
+        self.owner.action_check()
+        self.owner.attention(name, reason)
+        await asyncio.Future()
+        raise AssertionError("未收到明确审批回答")
+
+    async def ask_registered(self, approval_id, name, tool_input, reason):
+        # 只有受管理执行器传入的确切请求可以消费；读取也绑定本次执行权。
+        execution = ExecutionStore(OwnedDatabase(self.owner))
+        try:
+            self.owner.action_check()
+            self.owner.attention(name, reason)
+            while True:
+                # 无回答时继续等；每轮检查执行权、未知事实、取消和期限。
+                self.owner.action_check()
+                saved = execution.get_approval_request(approval_id)
+                if saved is None:
+                    raise ExecutionLost("工具审批记录缺失，须停止核对")
+                request = saved.as_dict()
+                invocation = execution.get_invocation(request["invocation_id"])
+                if (
+                    request["stage"] != "human_approval"
+                    or invocation is None
+                    or invocation.task_id != self.owner.task_id
+                    or invocation.attempt_id != self.owner.attempt_id
+                    or invocation.tool_name != name
+                    or request["final_input"] != tool_input
+                ):
+                    raise ExecutionLost("工具审批不属于本次调用，须停止核对")
+                if request["result"] is not None:
+                    allowed = request["result"].get("allowed")
+                    if type(allowed) is not bool:
+                        raise ExecutionLost("工具审批回答不是明确布尔值，须停止核对")
+                    # 回答不能越过刚发生的取消；授权仍由执行器复核当前权限。
+                    self.owner.action_check()
+                    return allowed
+                # 连接已关闭，没有数据库事务跨越等待。
+                await asyncio.sleep(0.2)
+        except asyncio.CancelledError:
+            # 本循环可能先于外层发现取消，先保存观察事实再继续资源清理。
+            self.owner.observe_stop()
+            raise
+
+def _restore_environment(profile):
+    # Worker 是独立进程，恢复目录型配置入口不会改变提交／观察进程的环境。
+    if str(Path.home().resolve()) != profile["home"]:
+        raise RuntimeError("Worker 与提交时的用户目录不一致")
+    os.chdir(profile["process_cwd"])
+    os.environ["AGENTFORGE_HARNESS_CONFIG"] = profile["config_dir"]
+    os.environ["AGENTFORGE_WORKSPACE"] = profile["workspace_root"]
+    os.environ["AGENTFORGE_SESSIONS_DIR"] = profile["sessions_root"]
+
+
+async def run_one(database, args):
+
+    # 实际 Python 进程先加入本次 Job，成功后才领取任务或装配扩展。
+    # Supervisor 已退出、Job 不存在或加入失败时直接停止，不降级执行。
+    if getattr(args, "supervised", False):
+        join_supervisor_job(args.worker_id)
+    
+    service = TaskService(database)
+    task = service.get_task(args.session, args.task_id)
+    registered = service.tasks.get_session(args.session)
+    profile = service.get_profile(args.session)
+    values = profile.as_dict()
+    _restore_environment(values)
+    if capture_runtime(
+        Path(values["requested_cwd"]), values["model_id"],
+    ) != profile:
+        raise RuntimeError("后台配置已变化，停止执行；未采用当前新配置")
+
+    owner = WorkerOwner.claim(
+        database,
+        args.session,
+        args.task_id,
+        args.max_requests,
+        args.token_limit,
+        args.timeout,
+        # 只传递本次启动身份；直接调用的旧 Namespace 可以没有该字段。
+        worker_id=getattr(args, "worker_id", None),
+    )
+    execution = ExecutionStore(OwnedDatabase(owner))
+    session = None
+    session_started = False
+    cleanup_attempted = False
+    cleanup_ok = True
+    result = {"reason": "error", "text": ""}
+    stopping = False
+    local_deadline = time.monotonic() + args.timeout
+
+    async def cleanup():
+        nonlocal cleanup_ok, cleanup_attempted
+        cleanup_attempted = True
+        try:
+            if session_started:
+                await session.close()
+            else:
+                # 配置尚未复核时只收资源，不启动 SessionEnd 等新外部活动。
+                steps = [
+                    session.hooks.close,
+                    lambda: session._retry_startups(final=True),
+                ]
+                if session.mcp is not None:
+                    steps.append(session.mcp.close)
+                await processes.run_cleanup(*steps)
+        except BaseException:
+            cleanup_ok = False
+            raise
+
+    async def execute():
+        nonlocal session, session_started
+        settings = load_settings(config_dir() / "settings.toml")
+        models = load_models([REPO_MODELS, config_dir() / "models.toml"])
+        secrets = load_secrets()
+        model = models[values["model_id"]]
+        api_key_for(model, secrets)
+        mcp = None
+        if settings.mcp_enabled:
+            files = [Path(p).expanduser() for p in settings.mcp_files]
+            configs = load_server_configs(
+                files or default_mcp_files(Path(values["cwd"])),
+            )
+            if configs:
+                mcp = McpManager(configs, log_dir=config_dir() / "logs")
+
+        transcript = Path(registered.transcript_path)
+        resume = (
+            {
+                "resume_from": transcript,
+                "resume_execution": execution,
+                "resume_session_id": args.session,
+            }
+            if transcript.exists()
+            else {"registered_session": registered}
+        )
+        owner.action_check()
+        session = Session(
+            cwd=Path(values["requested_cwd"]),
+            model=model,
+            provider=BudgetedProvider(OpenAICompatProvider(secrets), owner),
+            settings=settings,
+            approver=WaitingApprover(owner),
+            mcp=mcp,
+            models=models,
+            agents={},
+            execution_guard=owner.require,
+            **resume,
+        )
+        # 普通子 Agent 尚未接入持久执行权，首条 Worker 不开放 Task 子执行。
+        # 替换的是尚未启动的引擎；新引擎自身仍是进程资源的真实 owner。
+        session.hooks = OwnedHooks(session.hooks, owner)
+        # 首批不开放未接入后台进程归属或独立模型额度的工具。
+        session.tools.pop("Bash", None)
+        session.tools.pop("Judge", None)
+        try:
+            if (
+                capture_runtime(
+                    Path(values["requested_cwd"]),
+                    values["model_id"],
+                )
+                != profile
+            ):
+                raise RuntimeError("Worker 装配期间配置变化，未启动模型或扩展")
+            owner.action_check()
+            session_started = True
+            await session.start()
+            return await session.send(
+                task.goal,
+                execution=execution,
+                task_id=task.task_id,
+                attempt_id=owner.attempt_id,
+            )
+        finally:
+            await cleanup()
+
+    operation = asyncio.create_task(execute())
+    try:
+        while not operation.done():
+            await asyncio.wait((operation,), timeout=1.0)
+            if operation.done():
+                break
+            # 清理阶段也继续续租；仅发送一次取消，不反复打断同一资源收尾。
+            owner.heartbeat()
+            if not stopping:
+                try:
+                    owner.action_check()
+                    if time.monotonic() >= local_deadline:
+                        raise asyncio.CancelledError("后台任务达到本地总时限")
+                except asyncio.CancelledError:
+                    owner.observe_stop()
+                    stopping = True
+                    operation.cancel()
+        ended = await operation
+        reason = (
+            "timeout"
+            if stopping and time.monotonic() >= local_deadline
+            else ended.reason
+        )
+        result = {"reason": reason, "text": ended.text}
+    except asyncio.CancelledError:
+        operation.cancel()
+        try:
+            await processes.wait_cleanup(operation)
+        except BaseException:
+            pass
+        reason = "timeout" if time.monotonic() >= local_deadline else "cancelled"
+        result = {"reason": reason, "text": ""}
+    except Exception as error:
+        # 异常不触发重试；恢复核对异常不得被普通失败释放执行槽。
+        if isinstance(error, (ExecutionLost, RecoveryRequired)):
+            cleanup_ok = False
+        result = {"reason": "error", "text": f"{type(error).__name__}: {error}"}
+    finally:
+        if not operation.done():
+            operation.cancel()
+            try:
+                await processes.wait_cleanup(operation)
+            except BaseException:
+                cleanup_ok = False
+        # 构造后、start 前的失败也要关闭已经装配的会话资源。
+        if session is not None and not cleanup_attempted:
+            try:
+                await cleanup()
+            except BaseException:
+                cleanup_ok = False
+
+    # 清理后若仍有 Job 内后代，不能以普通完成释放执行槽。
+    # 查询失败也直接抛出，保持未完成记录，由 Supervisor 收敛后转核对。
+    if getattr(args, "supervised", False):
+        cleanup_ok = supervisor_job_is_alone(args.worker_id) and cleanup_ok
+
+    # 失效执行者在这里也不能补写结果；持久旧实例保留给 Supervisor 核对。
+    status = owner.finish(result, cleanup_ok)
+    return {"task_id": task.task_id, "task_status": status, **result}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="MO-Harness 单任务后台 Worker")
+    parser.add_argument("--db", type=Path, required=True)
+    commands = parser.add_subparsers(dest="command", required=True)
+    run = commands.add_parser("run")
+    cancel = commands.add_parser("cancel")
+    approvals = commands.add_parser("approvals", help="查看本任务未回答的工具审批")
+    answer = commands.add_parser("answer", help="明确回答一项已登记工具审批")
+    for command in (run, cancel, approvals, answer):
+        command.add_argument("task_id")
+        command.add_argument("--session", required=True)
+    # 可选参数由 Supervisor 生成；手动运行 Worker 仍可省略。
+    run.add_argument("--worker-id")
+    # 仅由 Windows Supervisor 传入；普通直接 Worker 保留现有入口。
+    run.add_argument(
+        "--supervised",
+        action="store_true",
+        help="加入本次 Windows Supervisor 的 Job Object",
+    )
+    for name in ("max-requests", "token-limit", "timeout"):
+        run.add_argument("--" + name, type=int, required=True)
+    cancel.add_argument("--request-key", required=True)
+    # 审批 ID 必须显式给出；两种回答互斥且必选，不能依靠默认值作答。
+    answer.add_argument("approval_id")
+    decision = answer.add_mutually_exclusive_group(required=True)
+    decision.add_argument("--allow", dest="allowed", action="store_true")
+    decision.add_argument("--deny", dest="allowed", action="store_false")
+    args = parser.parse_args(argv)
+    database = Database(args.db.expanduser().resolve())
+    try:
+        if args.command == "cancel":
+            output = request_cancel(
+                database,
+                args.session,
+                args.task_id,
+                args.request_key,
+            )
+        elif args.command == "approvals":
+            output = list_human_approvals(database, args.session, args.task_id)
+        elif args.command == "answer":
+            # 只保存回答事实；不抢执行锁，也不在观察进程中授权或执行工具。
+            output = answer_human_approval(
+                database, args.session, args.task_id, args.approval_id, args.allowed,
+            )
+        else:
+            # 复用已有跨进程锁原语；数据库真实路径使目录别名共用同一个锁。
+            # 持锁覆盖执行与收尾，旧 Worker 仍活着时不能启动第二份执行。
+            with _locked(
+                database.path.with_name(database.path.name + ".worker"),
+                0.1,
+            ):
+                output = asyncio.run(run_one(database, args))
+        print(json.dumps(output, ensure_ascii=False, indent=2))
+        return (
+            0
+            if args.command != "run"
+            or output["task_status"] in {"paused", "cancelled"}
+            else 1
+        )
+    except KeyboardInterrupt:
+        return 130
+    except Exception as error:
+        print(f"mo-harness worker: {error}", file=sys.stderr)
+        return 1
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -236,13 +236,22 @@ async def request_tool_approval(
         permission_mode=mode,
         stage="human_approval",
     )
-    # 使用同一份不可变快照的新副本，避免 Hook 与审批器共享参数字典。
-    # 取消／审批器异常继续传播，已登记请求保持“尚无确认回答”。
-    allowed = await approver.ask(
-        tool.name,
-        snapshot.final_input.as_dict(),
-        reason,
-    )
+    # 使用本次登记的审批 ID；后台审批器不按工具名或“最新请求”猜测归属。
+    # 普通审批器保留原 ask 接口，取消或异常直接传播，不降级重问。
+    ask_registered = getattr(approver, "ask_registered", None)
+    if ask_registered is None:
+        allowed = await approver.ask(
+            tool.name,
+            snapshot.final_input.as_dict(),
+            reason,
+        )
+    else:
+        allowed = await ask_registered(
+            human_id,
+            tool.name,
+            snapshot.final_input.as_dict(),
+            reason,
+        )
     if type(allowed) is not bool:
         raise ExecutionStoreError("审批器必须返回明确的布尔回答")
     execution.complete_approval_request(

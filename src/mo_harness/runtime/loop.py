@@ -13,7 +13,7 @@ import contextlib
 import json
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from mo_harness.config import ModelSpec, Settings, config_dir, workspace_root
 from mo_harness.context.context import ContextMeter, build_system_prompt
@@ -61,7 +61,7 @@ from mo_harness.security.sandbox import Sandbox
 from mo_harness.storage.execution_store import ExecutionConflict, ExecutionStore, ExecutionStoreError
 from mo_harness.storage.task_store import TaskStore
 from mo_harness.storage.transcript import Transcript, load_messages, usage_to_anthropic
-from mo_harness.tasks.models import ContractError, InvocationStatus, JsonObject, TaskStatus, ToolInvocation
+from mo_harness.tasks.models import ContractError, InvocationStatus, JsonObject, SessionRecord, TaskStatus, ToolInvocation
 from mo_harness.tools import Tool, ToolContext, ToolResult, default_tools
 from mo_harness.tools.search import ToolSearch
 
@@ -133,6 +133,8 @@ class Session:
         models: dict[str, ModelSpec] | None = None,
         resume_execution: ExecutionStore | None = None,
         resume_session_id: str | None = None,
+        registered_session: SessionRecord | None = None,
+        execution_guard: Callable[[], None] | None = None,
     ) -> None:
         # 保留选择项目时的入口名称供权限检查；执行仍使用解析后的真实目录。
         # absolute 不消除目录联接或符号链接的名称，解析失败仍向外传播。
@@ -168,7 +170,35 @@ class Session:
         self._sessions_dir = sessions_dir
         self.resumed = resume_from is not None
         self.messages: list[Message]
-        if resume_execution is not None or resume_session_id is not None:
+        if registered_session is not None:
+            # 新登记的后台会话沿用持久身份；已有转录必须走原显式恢复入口。
+            if (
+                not isinstance(registered_session, SessionRecord)
+                or resume_from is not None
+                or resume_execution is not None
+                or resume_session_id is not None
+                or execution_guard is None
+            ):
+                raise ContractError("登记会话入口须单独使用，并提供执行权检查")
+            path = Path(registered_session.transcript_path)
+            if (
+                not path.is_absolute()
+                or path.exists()
+                or Path(registered_session.requested_cwd).absolute()
+                != self.requested_cwd
+                or Path(registered_session.cwd).resolve() != self.cwd
+                or registered_session.status.value != "active"
+            ):
+                raise ContractError("登记会话的目录、状态或转录条件不符")
+            execution_guard()
+            self.transcript = Transcript(
+                path,
+                registered_session.session_id,
+                self.cwd,
+                write_guard=execution_guard,
+            )
+            self.messages = []
+        elif resume_execution is not None or resume_session_id is not None:
             if (
                 resume_from is None
                 or resume_execution is None
@@ -189,6 +219,7 @@ class Session:
                 resume_session_id,
                 self.cwd,
                 last_uuid=last_uuid,
+                write_guard=execution_guard,
             )
             if tail_result is not None:
                 # 内存历史已有此消息，只补写原日志，不能再通过 _add 重复加入。
@@ -197,6 +228,7 @@ class Session:
         else:
             # 普通日志恢复保留创建新转录的既有行为，不自动接入受管理执行。
             self.transcript = Transcript.create(self.cwd, sessions_dir)
+            self.transcript.write_guard = execution_guard
             self.messages = load_messages(resume_from) if resume_from else []
             if resume_from:
                 self.transcript.note("resumed", f"接续 {resume_from.name}")
@@ -630,6 +662,22 @@ class Session:
                 ).fetchone()
                 if attempt is None or attempt["task_id"] != task_id:
                     raise ExecutionStoreError("执行尝试不属于当前任务")
+                background = connection.execute(
+                    "SELECT 1 FROM background_sessions WHERE session_id = ?",
+                    (task.session_id,),
+                ).fetchone()
+            if background is not None:
+                # 后台身份不能通过旧的裸 ExecutionStore 入口获得执行资格。
+                from mo_harness.storage.worker_store import OwnedDatabase
+
+                owned = execution.database
+                if (
+                    not isinstance(owned, OwnedDatabase)
+                    or owned.owner.task_id != task_id
+                    or owned.owner.attempt_id != attempt_id
+                ):
+                    raise ExecutionStoreError("后台轮次必须绑定当前 Worker 执行权")
+                owned.owner.require()
         # 绑定只通过本轮参数向下传递；不创建任务，也不残留到下轮普通输入。
         self._turn_task = asyncio.create_task(self._turn(
             prompt, execution=execution, task_id=task_id, attempt_id=attempt_id,
@@ -747,7 +795,7 @@ class Session:
                             "warn",
                             f"压缩后提示词仍有 {self.meter.floor:,} Token，"
                             f"超过软预算 {self.meter.soft_budget:,}：系统"
-                            "提示词与工具列表本身已超限。请增大 soft_budget 或精简"
+                            "提示词与工具列表本身已超限。请精简"
                             "规则；下一次压缩将在用量增加半个预算后触发",
                         )
                     )
