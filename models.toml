@@ -1,5 +1,5 @@
 # MO-Harness 模型注册表：每个模型 ID 对应一个配置条目。
-# 来源为 docs/baseline/manifest.json 指定的冻结 models.toml，配置值保持原样。
+# 模型条目来源见 docs/baseline/manifest.json；V2 上下文窗口与压缩预算统一由 config.py 定义。
 # load_models 先读取本文件，再读取配置目录下的 models.toml；后者可覆盖或补充条目。
 # 模型条目优先于 defaults；仍未指定的字段使用 ModelSpec 的默认值。
 #
@@ -14,31 +14,22 @@
 base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 key_env = "DASHSCOPE_API_KEY"
 
-# 远程模型共用上述端点与密钥变量；不改模型 ID 或默认参数。
+# 远程模型共用上述端点与密钥变量；上下文策略不再按模型配置。
 [models."qwen3.8-max"]
 family = "qwen"
-context_window = 1000000
-soft_budget = 200000
 thinking_field = "enable_thinking"
 
 [models."kimi-k3"]
 family = "kimi"
-soft_budget = 200000
 
 [models."glm-5.2"]
 family = "glm"
-soft_budget = 200000
 
 [models."glm-5.3"]
 family = "glm"
-context_window = 16384
-soft_budget = 12000
 
 [models."qwen3.8-max-0902"]
 family = "qwen"
-context_window = 16384
-soft_budget = 12000
 
 [models."deepseek-v4-pro-0813"]
 family = "deepseek"
-soft_budget = 200000

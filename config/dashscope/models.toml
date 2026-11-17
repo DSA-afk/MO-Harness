@@ -11,9 +11,7 @@ base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 key_env = "DASHSCOPE_API_KEY"
 family = "deepseek"
 
-# 原版采用的本地上下文上限与压缩软预算，保持原值。
-context_window = 131072
-soft_budget = 90000
+# 上下文上限及压缩阈值使用框架统一策略，不在模型条目中覆盖。
 
 # 空字符串表示 Provider 不通过 thinking_field 自动添加启用思考的字段。
 # 下方 extra_body 再明确传入 enable_thinking = false。

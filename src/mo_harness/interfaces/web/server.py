@@ -15,6 +15,8 @@ import contextlib
 import copy
 import dataclasses
 import hmac
+import hashlib
+import json
 import importlib.util
 import itertools
 import os
@@ -33,7 +35,8 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from mo_harness.config import ModelSpec
+from mo_harness.config import ConfigError, MissingKey, ModelSpec, api_key_for, load_secrets, save_model_connection
+from mo_harness.providers.client import OpenAICompatProvider
 from mo_harness.core import events as ev
 from mo_harness.extensions.mcp_client import McpManager
 from mo_harness.interfaces.preview import (
@@ -563,7 +566,10 @@ class Panel:
             return
         kind = message.get("type")
 
-        if kind == "tab_new":
+        if kind == "model_settings":
+            self.model_settings(message, reply)
+
+        elif kind == "tab_new":
             await self.new_tab(message, reply)
 
         elif kind == "tab_close":
@@ -584,6 +590,60 @@ class Panel:
             # 缺少标签或标签不存在时，按原版回退到当前第一个标签。
             tab = self.tabs.get(str(message.get("tab"))) or self.first
             await tab.handle(message, reply)
+
+    def model_settings(self, message: dict[str, Any], reply: asyncio.Queue[dict[str, Any]]) -> None:
+        # 此入口复用既有 WebSocket 的 Host／Origin／启动令牌校验；回执不包含明文密钥。
+        response = {"type": "ModelSettings", "request_id": message.get("request_id"), "ok": False}
+        try:
+            tab = self.tabs.get(str(message.get("tab")))
+            if tab is None:
+                raise ConfigError("当前会话已关闭，请重新打开模型设置")
+            apply = message.get("apply_to_tab", True) is True
+            source_id = message.get("source_model")
+            # 选择编辑项不等于切换会话；从同一模型注册表读取任意已配置项。
+            model = self.models.get(source_id)
+            if model is None or model.id != source_id:
+                raise ConfigError("当前模型已变化，请重新打开设置核对")
+            version = hashlib.sha256(json.dumps(dataclasses.asdict(model), sort_keys=True).encode()).hexdigest()
+            if message.get("action") == "save":
+                if apply and tab.turn is not None and not tab.turn.done():
+                    raise ConfigError("当前任务正在执行，请等待结束后再保存模型设置")
+                if message.get("version") != version:
+                    raise ConfigError("模型设置已变化，请重新打开设置核对")
+                values = [message.get(name, "") for name in ("model_id", "base_url", "api_key")]
+                if not all(isinstance(value, str) for value in values):
+                    raise ConfigError("模型设置字段格式无效")
+                if values[0].strip() != source_id and values[0].strip() in self.models:
+                    raise ConfigError("该模型名已存在，请从模型列表切换后再编辑")
+                model = save_model_connection(model, *values,
+                                              make_default=message.get("make_default", True) is True)
+                # 保存完成才切换运行中的连接；不修改其他会话的模型对象或触发模型请求。
+                self.models[model.id] = model
+                for current in self.tabs.values():
+                    current.session.models[model.id] = model
+                if isinstance(tab.session.provider, OpenAICompatProvider):
+                    tab.session.provider._secrets = load_secrets()
+                if apply:
+                    tab.session.set_model(model)
+                    self.broadcast(tab.state())
+                    self.broadcast(self.tabs_payload())
+            elif message.get("action") != "get":
+                raise ConfigError("未知模型设置操作")
+            try:
+                api_key_for(model)
+                has_key = True
+            except MissingKey:
+                has_key = False
+            response.update(ok=True, model_id=model.id, base_url=model.base_url,
+                            has_api_key=has_key, models=list(self.models),
+                            active_model=tab.session.model.id, applied=apply and message.get("action") == "save",
+                            version=hashlib.sha256(json.dumps(dataclasses.asdict(model), sort_keys=True).encode()).hexdigest(),
+                            saved=message.get("action") == "save")
+        except ConfigError as error:
+            response["error"] = str(error)
+        except (OSError, ValueError, TypeError):
+            response["error"] = "模型设置保存未确认，请重新打开设置核对"
+        reply.put_nowait(response)
 
     async def new_tab(self, message: dict[str, Any], reply: asyncio.Queue[dict[str, Any]]) -> None:
         if self._closing:
@@ -728,6 +788,7 @@ def create_app(
     port: int,
     manage_session: bool = True,
     factory: SessionFactory | None = None,
+    task_db: Path | None = None,
 ) -> FastAPI:
     # 把初始 Session 装入 Panel；后续标签管理和页面消息都交给 Panel。
     panel = Panel(session, models, token, factory, session.settings.max_tabs)
@@ -743,6 +804,21 @@ def create_app(
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.panel = panel
+
+    # 普通启动也提供页面启用入口；此处只选定路径，不隐式创建或升级数据库。
+    from mo_harness.interfaces.web.task_api import background_router
+    from mo_harness.storage.database import Database
+
+    background_db = task_db if task_db is not None else session.requested_cwd / ".local" / "tasks.db"
+    app.include_router(
+        background_router(
+            Database(background_db.expanduser().resolve()),
+            cwd=session.requested_cwd,
+            model_id=session.model.id,
+            token=token,
+            origins=origins,
+        )
+    )
 
     # 两组静态资源都已准备好时，CSP 不再允许 CDN。
     # 此处只检查资源，不执行下载；页面优先使用 /vendor。
@@ -776,6 +852,19 @@ def create_app(
         # GET继续返回完整页面，原Host校验、缓存策略和安全响应头保持。
         return FileResponse(
             STATIC / "index.html",
+            headers={
+                "Cache-Control": "no-store",
+                "Content-Security-Policy": csp,
+                "Referrer-Policy": "no-referrer",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
+    @app.get("/background", include_in_schema=False)
+    async def background_page() -> Response:
+        # 只公开这一页；操作请求仍由后台 API 校验令牌及来源。
+        return FileResponse(
+            STATIC / "background.html",
             headers={
                 "Cache-Control": "no-store",
                 "Content-Security-Policy": csp,
@@ -883,13 +972,13 @@ def app_window_command(url: str) -> list[str] | None:
 
 
 async def serve(
-    session: Session, models: dict[str, ModelSpec], port: int, open_window: bool = False
+    session: Session, models: dict[str, ModelSpec], port: int, open_window: bool = False, task_db: Path | None = None
 ) -> None:
     # 仅进入 Web 服务入口时才导入 uvicorn，保留原版的延迟导入。
     import uvicorn
 
     token = new_token()
-    app = create_app(session, models, token, port)
+    app = create_app(session, models, token, port, task_db=task_db)
 
     # create_app 负责装配应用，uvicorn 才负责监听本地端口。
     config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", ws="websockets")

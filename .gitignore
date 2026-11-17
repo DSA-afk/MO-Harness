@@ -12,6 +12,8 @@ htmlcov/
 build/
 dist/
 secrets.env
+web-models.json
+.web-models-*.tmp
 *.jsonl
 spike/out/
 evals/out/

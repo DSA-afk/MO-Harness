@@ -70,6 +70,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="无需确认的工具名称匹配规则（可重复指定）；强制拒绝规则仍然生效",
     )
     parser.add_argument("--web", action="store_true", help="启动本地 Web 界面")
+    # 可覆盖后台任务库路径；不传时由工作台提供默认库及页面启用入口。
+    parser.add_argument(
+        "--task-db",
+        type=Path,
+        help="Web 后台任务库（可在页面点击启用；默认当前目录/.local/tasks.db）",
+    )
     parser.add_argument(
         "--port", type=int, default=8765, help="Web 界面端口（默认 8765）"
     )
@@ -177,7 +183,8 @@ async def _run_session(args: argparse.Namespace, session: Session, models: dict[
 
         # --web 启动服务；是否打开独立窗口由 --open 决定。
         # Session 的启动与关闭交给 Web 应用的生命周期。
-        await serve(session, models, args.port, open_window=args.open)
+        await serve(session, models, args.port,
+            open_window=args.open, task_db=args.task_db,)
         return 0
 
     # 没有非空提示词时进入终端交互，由 repl 管理会话生命周期。

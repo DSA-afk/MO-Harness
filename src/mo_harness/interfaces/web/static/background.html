@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>后台运行 · MO-Harness</title>
+<link rel="icon" href="/logo.svg" type="image/svg+xml">
+</head>
+<body>
+<p>正在返回工作台的后台运行模块…</p>
+<script>
+"use strict";
+// 兼容原地址：只把原访问片段交给同源工作台，不创建任务或发出执行请求。
+const params = new URLSearchParams(location.hash.slice(1));
+params.set("workspace", "background");
+location.replace("/#" + params.toString());
+</script>
+</body>
+</html>
