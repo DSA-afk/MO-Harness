@@ -1,0 +1,115 @@
+.F                                                                       [100%]
+================================== FAILURES ===================================
+__________ test_http_detached_execution_reconnect_and_bound_approval __________
+
+prepared = <function prepared.<locals>.prepare at 0x000001937EA3BC40>
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000001937EA09400>
+
+    def test_http_detached_execution_reconnect_and_bound_approval(prepared, monkeypatch):
+        f = prepared(permission_mode="default")
+        app = app_for(f, monkeypatch)
+    
+        async def scenario():
+            async with client_for(app) as client:
+                path = await submitted(client, f)
+                response = await client.post(path + "/start", json={
+                    "max_requests": 3, "token_limit": 12288, "timeout": 30,
+                })
+                assert response.status_code == 202 and response.json()["launch_requested"] is True
+                assert f.state.entered.wait(15)
+                supervisor = f.capture(response.json()["supervisor_pid"])
+                worker = f.capture(f.row()["pid"])
+                cursor = (await client.get(path + "/events")).json()["next_after_seq"]
+            # �۲�ͻ����ѹرգ�����ִ�������ڵȴ��ܿ� Provider��
+            assert not supervisor.wait(0) and not worker.wait(0)
+            f.state.release.set()
+            async with client_for(app) as client:
+                deadline = asyncio.get_running_loop().time() + 10
+                questions = []
+                while asyncio.get_running_loop().time() < deadline:
+                    questions = (await client.get(path + "/approvals")).json()["approvals"]
+                    if questions:
+                        break
+                    await asyncio.sleep(0.05)
+                assert len(questions) == 1
+                approval_path = path + "/approvals/" + questions[0]["approval_id"]
+                invalid = await client.post(approval_path, json={"allowed": "false"})
+                assert invalid.status_code == 422
+                assert not (f.root / "result.txt").exists()
+                assert len((await client.get(path + "/approvals")).json()["approvals"]) == 1
+                answer = await client.post(approval_path, json={"allowed": True})
+                assert answer.status_code == 200 and answer.json()["created"] is True
+                retry = await client.post(approval_path, json={"allowed": True})
+                assert retry.status_code == 200 and retry.json()["created"] is False
+                assert (await client.post(approval_path, json={"allowed": False})).status_code == 409
+                assert worker.wait(10) and supervisor.wait(10)
+                assert (await client.get(path)).json()["status"] == "paused"
+                events = (await client.get(path + f"/events?after_seq={cursor}")).json()["events"]
+                assert all(event["seq"] > cursor and event["task_id"] == f.task_id for event in events)
+                completed = [event for event in events if event["event_type"] == "tool_approval_completed"]
+                assert len(completed) == 1 and completed[0]["payload"]["source"] == "background_web"
+                assert events[-1]["event_type"] == "background_turn_finished"
+                assert events[-1]["payload"]["text"] == "������̨�ִν���"
+            assert (f.root / "result.txt").read_text(encoding="utf-8") == "���������ѱ��������\n"
+            assert f.row()["finished_at"] is not None and f.row()["requests_used"] == 2
+>       asyncio.run(scenario())
+
+D:\My\MO-Harness\tests\v2\test_background_api.py:158: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+C:\Users\������\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:195: in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+C:\Users\������\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\runners.py:118: in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\������\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\Lib\asyncio\base_events.py:691: in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+    async def scenario():
+        async with client_for(app) as client:
+            path = await submitted(client, f)
+            response = await client.post(path + "/start", json={
+                "max_requests": 3, "token_limit": 12288, "timeout": 30,
+            })
+            assert response.status_code == 202 and response.json()["launch_requested"] is True
+            assert f.state.entered.wait(15)
+            supervisor = f.capture(response.json()["supervisor_pid"])
+            worker = f.capture(f.row()["pid"])
+            cursor = (await client.get(path + "/events")).json()["next_after_seq"]
+        # �۲�ͻ����ѹرգ�����ִ�������ڵȴ��ܿ� Provider��
+        assert not supervisor.wait(0) and not worker.wait(0)
+        f.state.release.set()
+        async with client_for(app) as client:
+            deadline = asyncio.get_running_loop().time() + 10
+            questions = []
+            while asyncio.get_running_loop().time() < deadline:
+                questions = (await client.get(path + "/approvals")).json()["approvals"]
+                if questions:
+                    break
+                await asyncio.sleep(0.05)
+            assert len(questions) == 1
+            approval_path = path + "/approvals/" + questions[0]["approval_id"]
+            invalid = await client.post(approval_path, json={"allowed": "false"})
+            assert invalid.status_code == 422
+            assert not (f.root / "result.txt").exists()
+            assert len((await client.get(path + "/approvals")).json()["approvals"]) == 1
+            answer = await client.post(approval_path, json={"allowed": True})
+            assert answer.status_code == 200 and answer.json()["created"] is True
+            retry = await client.post(approval_path, json={"allowed": True})
+            assert retry.status_code == 200 and retry.json()["created"] is False
+            assert (await client.post(approval_path, json={"allowed": False})).status_code == 409
+            assert worker.wait(10) and supervisor.wait(10)
+            assert (await client.get(path)).json()["status"] == "paused"
+            events = (await client.get(path + f"/events?after_seq={cursor}")).json()["events"]
+            assert all(event["seq"] > cursor and event["task_id"] == f.task_id for event in events)
+            completed = [event for event in events if event["event_type"] == "tool_approval_completed"]
+>           assert len(completed) == 1 and completed[0]["payload"]["source"] == "background_web"
+E           AssertionError: assert (2 == 1)
+E            +  where 2 = len([{'event_id': 'c8db148c-241c-41d4-a67a-b7c5df2e40e4', 'task_id': '3ef79dad57d74b118cb50ee69c5e859c', 'seq': 11, 'attem...07f', 'task_id': '3ef79dad57d74b118cb50ee69c5e859c', 'seq': 15, 'attempt_id': '44682d0e2e9a4f899dfebbf8715de1ab', ...}])
+
+D:\My\MO-Harness\tests\v2\test_background_api.py:153: AssertionError
+=========================== short test summary info ===========================
+FAILED tests/v2/test_background_api.py::test_http_detached_execution_reconnect_and_bound_approval
+1 failed, 1 passed in 7.11s
