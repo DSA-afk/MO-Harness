@@ -36,6 +36,8 @@ class Payload(BaseModel):
 class Submission(Payload):
     goal: str = Field(min_length=1)
     request_key: str = Field(min_length=1)
+    # 可选的用户声明路径，提交接口只传递条件。
+    json_artifact_path: str | None = None
 
 
 class Limits(Payload):
@@ -163,7 +165,10 @@ def background_router(
     def submit(session_id: str, body: Submission, response: Response):
         with api_errors():
             submitted = service.submit(
-                session_id, body.goal, request_key=body.request_key,
+                session_id,
+                body.goal,
+                request_key=body.request_key,
+                json_artifact_path=body.json_artifact_path,
             )
             # 重试沿用原请求键；相同键不同正文由原存储返回冲突。
             response.status_code = 201 if submitted.created else 200

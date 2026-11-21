@@ -651,6 +651,8 @@ canvas#gl{position:absolute;inset:0;width:100%;height:100%;display:block;cursor:
                 <form id="bg-task-form">
                   <fieldset id="bg-inputs" disabled>
                     <label class="field-label" for="bg-goal">任务描述</label><textarea id="bg-goal" placeholder="描述要在后台完成的任务…" required></textarea>
+                    <label class="field-label" for="bg-json-artifact">验收 JSON 路径（可选）</label>
+                    <input id="bg-json-artifact" type="text" placeholder="例如 report.json">
                     <div class="limits">
                       <div><label class="field-label" for="bg-max-requests">最多模型请求</label><div class="number-field"><input id="bg-max-requests" type="number" min="1" step="1" value="3" required><span>次</span></div></div>
                       <div><label class="field-label" for="bg-token-limit">Token 额度</label><div class="number-field token-field"><input id="bg-token-limit" type="number" min="1" step="1" value="3000000" required><span>Token</span></div></div>
@@ -1124,6 +1126,8 @@ const eventNames = {
   background_cancel_observed: "执行者已观察到取消",
   background_cancel_completed: "取消已完成",
   background_turn_finished: "本轮已结束",
+  task_succeeded: "产物验收通过",
+  background_acceptance_failed: "产物验收未通过",
   background_execution_stopped: "执行已停止",
   tool_proposed: "工具调用已提出", tool_input_saved: "工具输入已保存",
   tool_policy_checked: "已复核工具权限",
@@ -1254,6 +1258,12 @@ async function refresh() {
       const label = document.createElement("span");
       label.className = "event-label";
       label.textContent = "#" + event.seq + " · " + (eventNames[event.event_type] || event.event_type);
+      // 验收详情使用程序持久化的字段，随原任务事件游标恢复。
+      if (event.event_type === "background_acceptance_failed") {
+        label.textContent += " · " + event.payload.reason;
+      } else if (event.event_type === "task_succeeded") {
+        label.textContent += " · " + event.payload.path;
+      }
       label.title = event.event_type;
       const time = document.createElement("time");
       time.dateTime = event.occurred_at;
@@ -1316,7 +1326,10 @@ $("task-form").onsubmit = event => {
       if (!$("goal").value.trim() || !Object.values(limits).every(n => Number.isSafeInteger(n) && n > 0)) {
         throw new Error("请填写任务正文和正整数执行限额。");
       }
-      record = { version: 1, requestKey: crypto.randomUUID(), goal: $("goal").value, limits };
+      record = {
+        version: 1, requestKey: crypto.randomUUID(), goal: $("goal").value, limits,
+        jsonArtifactPath: $("json-artifact").value.trim() || null,
+      };
     }
     persist();
     if (!record.sessionId) {
@@ -1324,9 +1337,20 @@ $("task-form").onsubmit = event => {
       record.sessionId = session.session_id;
       persist();
     }
-    const submitted = await api("/sessions/" + encodeURIComponent(record.sessionId) + "/tasks", {
-      goal: record.goal, request_key: record.requestKey,
-    });
+    let submitted;
+    try {
+      submitted = await api("/sessions/" + encodeURIComponent(record.sessionId) + "/tasks", {
+        goal: record.goal, request_key: record.requestKey,
+        json_artifact_path: record.jsonArtifactPath ?? null,
+      });
+    } catch (error) {
+      // 明确的表单校验拒绝可以更正，网络异常仍复用原请求快照。
+      if (error.status === 400) {
+        record = null;
+        persist();
+      }
+      throw error;
+    }
     record.taskId = submitted.task.task_id;
     persist();
     $("notice").textContent = "任务已保存。确认执行限额后，点击“启动执行”。";
@@ -1408,6 +1432,7 @@ async function boot(enable = false) {
         throw new Error("本地任务引用无效，未自动创建或执行任务。");
       }
       $("goal").value = record.goal;
+      $("json-artifact").value = record.jsonArtifactPath ?? "";
       $("max-requests").value = record.limits.max_requests;
       $("token-limit").value = record.limits.token_limit;
       $("timeout").value = record.limits.timeout;

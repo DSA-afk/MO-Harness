@@ -1,8 +1,12 @@
 """后台 HTTP 接线；复用受控 Provider 和真实独立 Supervisor/Worker。"""
 
 import asyncio
+import hashlib
+import json
 import os
 import sqlite3
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import httpx
@@ -227,4 +231,177 @@ def test_http_detached_execution_reconnect_and_bound_approval(prepared, monkeypa
             assert events[-1]["payload"]["text"] == "独立后台轮次结束"
         assert (f.root / "result.txt").read_text(encoding="utf-8") == "独立进程已保存的正文\n"
         assert f.row()["finished_at"] is not None and f.row()["requests_used"] == 2
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "write_path,content,expected,reason",
+    [
+        ("report.json", '{"ok":true}', "succeeded", None),
+        ("result.txt", "本次只写了其他文件", "paused", "没有本次执行"),
+        ("report.json", '{"ok":NaN}', "paused", "不是可解析"),
+    ],
+    ids=["valid", "stale", "invalid"],
+)
+def test_http_json_artifact_acceptance(
+    prepared, monkeypatch, write_path, content, expected, reason,
+):
+    # 复用本机受控 Provider。通过真实任务提交入口固定条件，再由独立进程隐式验收。
+    f = prepared(gate_at=0)
+    f.state.write_path = write_path
+    f.state.write_content = content
+    if write_path != "report.json":
+        (f.root / "report.json").write_text('{"ok":true}', encoding="utf-8")
+    app = app_for(f, monkeypatch)
+
+    async def scenario():
+        async with client_for(app) as client:
+            submit_path = f"{BASE}/sessions/{f.session_id}/tasks"
+            body = {
+                "goal": "生成验收报告",
+                "request_key": "json-report",
+                "json_artifact_path": "report.json",
+            }
+            if expected == "succeeded":
+                rejected = await client.post(
+                    submit_path, json={**body, "json_artifact_path": "../report.json"},
+                )
+                assert rejected.status_code == 400
+            response = await client.post(submit_path, json=body)
+            assert response.status_code == 201
+            task_id = response.json()["task"]["task_id"]
+            if expected == "succeeded":
+                retried = await client.post(submit_path, json=body)
+                assert retried.status_code == 200
+                assert retried.json()["task"]["task_id"] == task_id
+                conflict = await client.post(
+                    submit_path, json={**body, "json_artifact_path": "other.json"},
+                )
+                assert conflict.status_code == 409
+
+            # invoke 同时断言 Supervisor 退出码为 0，并返回真实 Worker 退出码。
+            run = f.invoke("mo_harness.tasks.supervisor", "run", *f.run_args(task_id))
+            assert run["task_status"] == expected and run["worker_returncode"] == 0
+            path = f"{submit_path}/{task_id}"
+            assert (await client.get(path)).json()["status"] == expected
+            events = (await client.get(path + "/events")).json()["events"]
+            turn, acceptance = events[-2:]
+            assert turn["event_type"] == "background_turn_finished"
+            assert turn["attempt_id"] == acceptance["attempt_id"]
+            payload = acceptance["payload"]
+            assert payload["path"] == "report.json"
+            if expected == "succeeded":
+                assert acceptance["event_type"] == "task_succeeded"
+                assert payload["sha256"] == hashlib.sha256(content.encode("utf-8")).hexdigest()
+                assert payload["artifact_ref"].startswith("file:")
+            else:
+                assert acceptance["event_type"] == "background_acceptance_failed"
+                assert payload["passed"] is False and reason in payload["reason"]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "case,expected,disposition",
+    [
+        ("allow", "succeeded", "passed"),
+        ("block_async", "paused", "blocked"),
+        ("changed_on_close", "paused", "passed"),
+        ("timeout", "needs_review", "failed"),
+    ],
+)
+def test_http_background_completion_hook(prepared, monkeypatch, case, expected, disposition):
+    f = prepared(gate_at=0)
+    f.state.write_path = "report.json"
+    f.state.write_content = '{"ok":true}'
+    # 配置和命令限定在本次夹具。在登记新会话之前保存，供实际配置指纹消费。
+    script = f.root / "completion_probe.py"
+    script.write_text(
+        "import json, sys, time\n"
+        "from pathlib import Path\n"
+        "payload = json.load(sys.stdin)\n"
+        "if payload['hook_event_name'] == 'SessionEnd':\n"
+        "    Path('report.json').write_text('{}', encoding='utf-8')\n"
+        "    raise SystemExit(0)\n"
+        "Path('completion_payload.json').write_text(json.dumps(payload), encoding='utf-8')\n"
+        f"case = {case!r}\n"
+        "if case == 'block_async':\n"
+        "    print('fixture completion blocked', file=sys.stderr)\n"
+        "    raise SystemExit(2)\n"
+        "if case == 'timeout':\n"
+        "    time.sleep(5)\n",
+        encoding="utf-8",
+    )
+    command = subprocess.list2cmdline([sys.executable, "-B", script.name])
+    hooks = {"before_task_complete": [{"hooks": [{
+        "type": "command", "command": command,
+        "async": case == "block_async", "timeout": 1 if case == "timeout" else 4,
+    }]}]}
+    if case == "changed_on_close":
+        hooks["SessionEnd"] = [{"hooks": [{"type": "command", "command": command, "timeout": 4}]}]
+    (f.root / "config/hooks.json").write_text(json.dumps({"hooks": hooks}), encoding="utf-8")
+    app = app_for(f, monkeypatch)
+
+    async def scenario():
+        async with client_for(app) as client:
+            created = await client.post(f"{BASE}/sessions")
+            assert created.status_code == 201
+            session_id = created.json()["session_id"]
+            submit_path = f"{BASE}/sessions/{session_id}/tasks"
+            submitted = await client.post(submit_path, json={
+                "goal": "生成验收报告", "request_key": "completion-hook",
+                "json_artifact_path": "report.json",
+            })
+            assert submitted.status_code == 201
+            task_id = submitted.json()["task"]["task_id"]
+            result = f.invoke(
+                "mo_harness.tasks.supervisor", "run", task_id, "--session", session_id,
+                "--max-requests", 3, "--token-limit", 3 * CONTEXT_WINDOW, "--timeout", 30,
+                check=False,
+            )
+            exit_code = int(case == "timeout")
+            assert result.returncode == exit_code, result.stderr
+            run = json.loads(result.stdout)
+            assert run["task_status"] == expected and run["worker_returncode"] == exit_code
+            path = f"{submit_path}/{task_id}"
+            assert (await client.get(path)).json()["status"] == expected
+            events = (await client.get(path + "/events")).json()["events"]
+            end = events[-1]
+            hook_runs = [
+                event for event in events
+                if event["event_type"] == "background_hook_started"
+                and event["payload"]["event"] == "before_task_complete"
+            ]
+            assert len(hook_runs) == 1 and hook_runs[0]["attempt_id"] == end["attempt_id"]
+            payload = end["payload"]
+            assert payload["completion_hook"]["status"] == disposition
+
+            # 超时的副作用未知，必须保留执行槽，即使 Supervisor 已收回本机进程树。
+            if case == "timeout":
+                assert end["event_type"] == "background_needs_review"
+                with f.database.read() as connection:
+                    slot = connection.execute(
+                        "SELECT finished_at, pending_hooks, uncertain FROM background_runs "
+                        "WHERE task_id = ?", (task_id,),
+                    ).fetchone()
+                assert tuple(slot) == (None, 1, 1)
+                return
+
+            hook_input = json.loads((f.root / "completion_payload.json").read_text(encoding="utf-8"))
+            assert hook_input["task_id"] == task_id and hook_input["attempt_id"] == end["attempt_id"]
+            assert hook_input["artifact"]["path"] == "report.json"
+            assert hook_input["artifact"]["passed"] is True
+            assert events[-2]["event_type"] == "background_turn_finished"
+            if case == "allow":
+                assert end["event_type"] == "task_succeeded" and payload["passed"] is True
+            else:
+                assert end["event_type"] == "background_acceptance_failed"
+                assert payload["passed"] is False
+                if case == "block_async":
+                    assert payload["artifact_passed"] is True
+                    assert payload["reason"] == "fixture completion blocked"
+                else:
+                    assert payload["artifact_passed"] is False and "不一致" in payload["reason"]
+            assert len(f.state.calls) == 2
+
     asyncio.run(scenario())
