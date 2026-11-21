@@ -32,6 +32,10 @@ from typing import Any
 
 from mo_harness.security import processes
 
+
+# 任务完成事件由受管理 Worker 触发，和 Session 的轮次事件分别注册。
+BEFORE_TASK_COMPLETE = "before_task_complete"
+
 # 事件名和 JSON 协议字段保持原值，由后续 Session 按生命周期触发。
 EVENTS = (
     "SessionStart",
@@ -42,6 +46,7 @@ EVENTS = (
     "Stop",
     "PostCompact",
     "SessionEnd",
+    BEFORE_TASK_COMPLETE,
 )
 CONTEXT_EVENTS = ("SessionStart", "UserPromptSubmit")
 _logger = logging.getLogger(__name__)
@@ -85,6 +90,8 @@ class HookOutcome:
     # 记录前置 Hook 接受的各次输入重写，供 Session 关联调用写入系统转录。
     # 独立快照避免后续重写或后台任务改变已经记录的版本。
     input_updates: list[dict[str, Any]] = field(default_factory=list)
+    # 任务完成 Hook 需要区分执行异常与正常放行。
+    failed: bool = False
 
     @property
     def reason(self) -> str:
@@ -202,8 +209,8 @@ class HookEngine:
             self._running.add(job)
             job.add_done_callback(self._running.discard)
 
-            # async 注册只进入后台集合，其返回值不合入本次 HookOutcome。
-            if registration.run_async:
+            # 普通 async Hook 不参与结论。任务验收必须等待每一个完成 Hook。
+            if registration.run_async and event != BEFORE_TASK_COMPLETE:
                 self._background.add(job)
                 job.add_done_callback(self._background_done)
             elif event == "PreToolUse":
@@ -420,6 +427,36 @@ def _merge(
         outcome.reasons.append(
             stderr.strip() or f"{label} 已拦截，但未提供原因"
         )
+        return
+
+    if event == BEFORE_TASK_COMPLETE:
+        # 退出码 2 已在上面处理。其余异常都阻止完成，普通 Hook 仍走原分支。
+        if code != 0:
+            outcome.failed = True
+            outcome.notices.append(
+                f"任务完成 Hook 执行失败（退出码 {code}）：{stderr.strip()[:300]}"
+            )
+            return
+
+        text = stdout.strip()
+        if not text:
+            return  # 退出码 0 且无输出表示通过。
+        try:
+            data = _parse_json(text)
+        except RecursionError:
+            data = None
+        if (
+            data is None
+            or ("continue" in data and type(data["continue"]) is not bool)
+            or ("decision" in data and data["decision"] != "block")
+        ):
+            outcome.failed = True
+            outcome.notices.append("任务完成 Hook 输出不是有效的完成判定")
+        elif data.get("decision") == "block" or data.get("continue") is False:
+            outcome.blocked = True
+            outcome.reasons.append(
+                str(data.get("reason") or data.get("stopReason") or "任务完成 Hook 已拒绝")
+            )
         return
 
     if code != 0:

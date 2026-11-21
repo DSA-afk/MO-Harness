@@ -11,8 +11,10 @@ import uuid
 from contextlib import contextmanager
 from datetime import UTC, datetime
 
+from mo_harness.runtime.file_checkpoints import verify_json_artifact
 from mo_harness.storage.database import Database
 from mo_harness.storage.event_store import append_event
+from mo_harness.storage.managed_child_store import mark_review_children_unknown
 from mo_harness.storage.task_store import TaskStoreError
 from mo_harness.tasks.models import JsonObject, TaskStatus
 from mo_harness.tasks.service import TaskService
@@ -454,42 +456,59 @@ class WorkerOwner:
             )
             self.check(connection)
 
-    def finish(self, result, cleanup_ok):
-        """结果不明保留执行槽；正常轮次暂停，业务完成另行验收。"""
+    def _has_unsettled_work(self, connection, row):
+        # 前置验收和最终收尾共用工具、文件、后置处理及 Hook 的收敛判定。
+        pending = connection.execute(
+            "SELECT 1 FROM tool_invocations WHERE task_id = ? "
+            "AND status NOT IN ('succeeded', 'failed', 'denied', 'cancelled') LIMIT 1",
+            (self.task_id,),
+        ).fetchone()
+        files = connection.execute(
+            "SELECT 1 FROM file_checkpoints f JOIN tool_invocations i USING(invocation_id) "
+            "WHERE i.task_id = ? AND f.state IN ('prepared', 'restoring') LIMIT 1",
+            (self.task_id,),
+        ).fetchone()
+        post = connection.execute(
+            "SELECT 1 FROM tool_invocations i LEFT JOIN posttool_runs p USING(invocation_id) "
+            "WHERE i.task_id = ? AND i.status IN ('succeeded', 'failed') "
+            "AND p.completed_at IS NULL LIMIT 1",
+            (self.task_id,),
+        ).fetchone()
+        return bool(pending or files or post or row["pending_hooks"] or row["uncertain"])
+
+    def preview_json_completion(self, relative_path, permissions):
+        # 这里只读取检查，不跨 Hook await 持有数据库事务。
+        self.action_check()
+        with self.database.read() as connection:
+            row = self.check(connection)
+            if self._has_unsettled_work(connection, row):
+                return {"passed": False, "reason": "仍有未收敛的工具、文件或 Hook"}
+            return verify_json_artifact(
+                connection, self.task_id, self.attempt_id, relative_path, permissions,
+            )
+
+    def finish(
+        self, result, cleanup_ok, *, json_artifact_path=None, permissions=None,
+        completion_hook=None,
+    ):
+        """最终收尾时复查产物并合并完成 Hook 结论。"""
         with self.database.transaction() as connection:
             row = self.check(connection)
-            pending = connection.execute(
-                "SELECT 1 FROM tool_invocations WHERE task_id = ? "
-                "AND status NOT IN ('succeeded', 'failed', 'denied', 'cancelled') LIMIT 1",
-                (self.task_id,),
-            ).fetchone()
-            files = connection.execute(
-                "SELECT 1 FROM file_checkpoints f JOIN tool_invocations i USING(invocation_id) "
-                "WHERE i.task_id = ? AND f.state IN ('prepared', 'restoring') LIMIT 1",
-                (self.task_id,),
-            ).fetchone()
-            post = connection.execute(
-                "SELECT 1 FROM tool_invocations i LEFT JOIN posttool_runs p USING(invocation_id) "
-                "WHERE i.task_id = ? AND i.status IN ('succeeded', 'failed') "
-                "AND p.completed_at IS NULL LIMIT 1",
-                (self.task_id,),
-            ).fetchone()
             cancelled = connection.execute(
                 "SELECT 1 FROM background_cancellations WHERE task_id = ?",
                 (self.task_id,),
             ).fetchone()
-            uncertain = (
-                pending
-                or files
-                or post
-                or row["pending_hooks"]
-                or row["uncertain"]
-                or not cleanup_ok
-            )
+            uncertain = self._has_unsettled_work(connection, row) or not cleanup_ok
             self.check(connection)
             version = self.version
             if uncertain:
+                # 只把本次父尝试仍在运行的子任务转入待核对。
+                mark_review_children_unknown(connection, self.task_id, self.attempt_id)
                 target = "needs_review"
+                review = {"result": result, "cleanup_ok": bool(cleanup_ok)}
+                # 在可取得结论时一并记录。未完成的进程事实仍以原 Hook 事件为准。
+                if completion_hook is not None:
+                    review["completion_hook"] = completion_hook
                 version = _move(
                     connection,
                     self.task_id,
@@ -507,7 +526,7 @@ class WorkerOwner:
                     "recovering",
                     "needs_review",
                     "background_needs_review",
-                    {"result": result, "cleanup_ok": bool(cleanup_ok)},
+                    review,
                     self.attempt_id,
                 )
                 # finished_at 保持 NULL，后续 Worker 不能越过未收敛旧执行。
@@ -526,7 +545,7 @@ class WorkerOwner:
                     if result["reason"] == "done"
                     else "failed"
                 )
-                _move(
+                version = _move(
                     connection,
                     self.task_id,
                     version,
@@ -549,6 +568,32 @@ class WorkerOwner:
                         self.token,
                     ),
                 )
+                # 仅安全结束的正常轮次可以验收。事件、状态和收尾记录一并提交。
+                if target == "paused" and json_artifact_path is not None:
+                    evidence = verify_json_artifact(
+                        connection, self.task_id, self.attempt_id,
+                        json_artifact_path, permissions,
+                    )
+                    # SessionEnd 可能改变文件。重新核验后才能与 Hook 结论一起落盘。
+                    hook = completion_hook or {
+                        "status": "not_run", "reason": "任务完成 Hook 尚无结论",
+                    }
+                    evidence["artifact_passed"] = evidence["passed"]
+                    evidence["completion_hook"] = hook
+                    if evidence["passed"] and hook["status"] not in {"passed", "not_configured"}:
+                        evidence["passed"] = False
+                        evidence["reason"] = hook["reason"]
+                    if evidence["passed"]:
+                        _move(
+                            connection, self.task_id, version, "paused", "succeeded",
+                            "task_succeeded", evidence, self.attempt_id,
+                        )
+                        target = "succeeded"
+                    else:
+                        _event(
+                            connection, self.task_id, "background_acceptance_failed",
+                            evidence, self.attempt_id,
+                        )
 
             # 终态修改了任务版本，提交前仍按原租约时间及本地时钟拒绝迟到提交。
             if (

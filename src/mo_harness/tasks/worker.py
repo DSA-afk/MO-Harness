@@ -22,7 +22,7 @@ from mo_harness.runtime.background_config import capture_runtime
 from mo_harness.runtime.loop import Session
 from mo_harness.runtime.recovery import RecoveryRequired
 from mo_harness.security import processes
-from mo_harness.security.hooks import HookEngine
+from mo_harness.security.hooks import BEFORE_TASK_COMPLETE, HookEngine
 from mo_harness.security.windows_job import (
     join_supervisor_job, supervisor_job_is_alone,
 )
@@ -33,6 +33,7 @@ from mo_harness.storage.worker_store import (
     ExecutionLost, OwnedDatabase, WorkerOwner, answer_human_approval,
     list_human_approvals, request_cancel,
 )
+from mo_harness.tasks.managed_agent import ManagedReviewTask
 from mo_harness.tasks.service import TaskService
 
 
@@ -161,6 +162,13 @@ async def run_one(database, args):
     
     service = TaskService(database)
     task = service.get_task(args.session, args.task_id)
+    # 只读首条提交事实。旧任务无验收路径，继续沿用普通轮次结束语义。
+    submitted = service.events.read_events(task.task_id, limit=1)
+    json_artifact_path = (
+        submitted[0].payload.as_dict().get("json_artifact_path")
+        if submitted and submitted[0].event_type == "task_submitted"
+        else None
+    )
     registered = service.tasks.get_session(args.session)
     profile = service.get_profile(args.session)
     values = profile.as_dict()
@@ -186,6 +194,7 @@ async def run_one(database, args):
     cleanup_attempted = False
     cleanup_ok = True
     result = {"reason": "error", "text": ""}
+    completion_hook = None
     stopping = False
     local_deadline = time.monotonic() + args.timeout
 
@@ -209,7 +218,7 @@ async def run_one(database, args):
             raise
 
     async def execute():
-        nonlocal session, session_started
+        nonlocal session, session_started, completion_hook
         settings = load_settings(config_dir() / "settings.toml")
         models = load_models([REPO_MODELS, config_dir() / "models.toml"])
         secrets = load_secrets()
@@ -235,10 +244,11 @@ async def run_one(database, args):
             else {"registered_session": registered}
         )
         owner.action_check()
+        provider = BudgetedProvider(OpenAICompatProvider(secrets), owner)
         session = Session(
             cwd=Path(values["requested_cwd"]),
             model=model,
-            provider=BudgetedProvider(OpenAICompatProvider(secrets), owner),
+            provider=provider,
             settings=settings,
             approver=WaitingApprover(owner),
             mcp=mcp,
@@ -247,12 +257,13 @@ async def run_one(database, args):
             execution_guard=owner.require,
             **resume,
         )
-        # 普通子 Agent 尚未接入持久执行权，首条 Worker 不开放 Task 子执行。
+        # agents={} 继续关闭普通委派。后台 Task 使用同一 owner、模型和预算。
         # 替换的是尚未启动的引擎；新引擎自身仍是进程资源的真实 owner。
         session.hooks = OwnedHooks(session.hooks, owner)
         # 首批不开放未接入后台进程归属或独立模型额度的工具。
         session.tools.pop("Bash", None)
         session.tools.pop("Judge", None)
+        session.tools["Task"] = ManagedReviewTask(owner, provider, model, registered)
         try:
             if (
                 capture_runtime(
@@ -265,12 +276,54 @@ async def run_one(database, args):
             owner.action_check()
             session_started = True
             await session.start()
-            return await session.send(
-                task.goal,
+            goal = task.goal
+            if json_artifact_path is not None:
+                # 告知模型用户声明的路径。验收仍读取持久快照并独立检查实际产物。
+                quoted_path = json.dumps(json_artifact_path, ensure_ascii=False)
+                goal += f"\n\n必需产物：在工作区的 {quoted_path} 生成 UTF-8 JSON 文件。"
+            ended = await session.send(
+                goal,
                 execution=execution,
                 task_id=task.task_id,
                 attempt_id=owner.attempt_id,
             )
+            if ended.reason == "done" and json_artifact_path is not None:
+                # 只有声明验收条件的正常轮次才检查业务完成。
+                hooks = session.hooks
+                if not hooks.for_event(BEFORE_TASK_COMPLETE):
+                    completion_hook = {"status": "not_configured"}
+                else:
+                    # 先让此前已经启动的异步 Hook 收敛，再检查产物和执行事实。
+                    await hooks.drain()
+                    evidence = owner.preview_json_completion(
+                        json_artifact_path, session.permissions,
+                    )
+                    if not evidence["passed"]:
+                        completion_hook = {"status": "not_run", "reason": evidence["reason"]}
+                    else:
+                        # 使用原有执行权、进程归属、取消和超时。只传证据字段。
+                        outcome = await hooks.run(
+                            BEFORE_TASK_COMPLETE,
+                            task_id=task.task_id,
+                            attempt_id=owner.attempt_id,
+                            artifact=evidence,
+                        )
+                        reason = ""
+                        if outcome.blocked:
+                            status = "blocked"
+                            reason = outcome.reason or "任务完成 Hook 已拒绝"
+                        elif outcome.failed:
+                            status = "failed"
+                            reason = outcome.notices[0]
+                        else:
+                            status = "passed"
+                        completion_hook = {"status": status}
+                        if reason:
+                            # 只保存有界摘要，并以 UTF-8 替代不可编码字符。
+                            completion_hook["reason"] = reason[:300].encode(
+                                "utf-8", errors="replace",
+                            ).decode("utf-8")
+            return ended
         finally:
             await cleanup()
 
@@ -331,7 +384,14 @@ async def run_one(database, args):
         cleanup_ok = supervisor_job_is_alone(args.worker_id) and cleanup_ok
 
     # 失效执行者在这里也不能补写结果；持久旧实例保留给 Supervisor 核对。
-    status = owner.finish(result, cleanup_ok)
+    status = owner.finish(
+        result, cleanup_ok, json_artifact_path=json_artifact_path,
+        completion_hook=completion_hook,
+        permissions=(
+            session.permissions if json_artifact_path is not None and session is not None
+            else None
+        ),
+    )
     return {"task_id": task.task_id, "task_status": status, **result}
 
 
@@ -391,7 +451,7 @@ def main(argv=None):
         return (
             0
             if args.command != "run"
-            or output["task_status"] in {"paused", "cancelled"}
+            or output["task_status"] in {"paused", "succeeded", "cancelled"}
             else 1
         )
     except KeyboardInterrupt:

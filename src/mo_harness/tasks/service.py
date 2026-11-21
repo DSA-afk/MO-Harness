@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from mo_harness.storage.database import Database
 from mo_harness.storage.event_store import EventStore
@@ -101,12 +101,37 @@ class TaskService:
             raise TaskStoreError("后台配置身份与持久会话不一致")
         return profile
 
-    def submit(self, session_id: str, goal: str, *, request_key: str) -> TaskSubmission:
+    def submit(
+        self,
+        session_id: str,
+        goal: str,
+        *,
+        request_key: str,
+        json_artifact_path: str | None = None,
+    ) -> TaskSubmission:
         # 后台命令强制使用请求键；有意再次执行由调用方换新键。
         if not isinstance(request_key, str) or not request_key.strip():
             raise ContractError("后台提交必须指定非空请求键")
+
+        if json_artifact_path is not None:
+            # 两种分隔符统一写入提交事件。实际目录及链接边界由 Worker 复查。
+            raw = json_artifact_path.strip().replace("\\", "/")
+            path = PurePosixPath(raw)
+            if (
+                path.is_absolute()
+                or ".." in path.parts
+                or ":" in raw
+                or any(ord(char) < 32 for char in raw)
+                or path.suffix.lower() != ".json"
+            ):
+                raise ContractError("请输入工作区内的相对 .json 文件路径")
+            json_artifact_path = path.as_posix()
+
         self.get_profile(session_id)
-        return self.tasks.submit_task(session_id, goal, request_key=request_key)
+        return self.tasks.submit_task(
+            session_id, goal, request_key=request_key,
+            json_artifact_path=json_artifact_path,
+        )
 
     def get_task(self, session_id: str, task_id: str) -> TaskState:
         self.get_profile(session_id)

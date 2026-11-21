@@ -14,6 +14,7 @@ from pathlib import Path
 
 from mo_harness.storage.database import Database
 from mo_harness.storage.jsonl_io import _locked
+from mo_harness.storage.managed_child_store import mark_review_children_unknown
 from contextlib import nullcontext
 from mo_harness.storage.task_store import TaskStoreError
 from mo_harness.security.windows_job import supervise_job
@@ -146,6 +147,8 @@ def _review_unfinished(
         elif status != "needs_review":
             raise TaskStoreError("未完成执行槽的任务状态不符，须人工核对")
 
+        # Worker 退出后，在核对父执行槽的同一事务处理遗留子任务。
+        mark_review_children_unknown(connection, row["task_id"], row["attempt_id"])
         # 不填 finished_at，不覆盖原结果，也不重置消耗账本。
         connection.execute(
             "UPDATE background_runs SET uncertain = 1 "
@@ -304,7 +307,7 @@ def main(argv=None):
         return (
             0
             if output["worker_returncode"] == 0
-            and output["task_status"] in {"paused", "cancelled"}
+            and output["task_status"] in {"paused", "succeeded", "cancelled"}
             else 1
         )
     except KeyboardInterrupt:

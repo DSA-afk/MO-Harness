@@ -144,6 +144,7 @@ def _submission_hash(
     plan: str,
     budget: JsonObject,
     parent_task_id: str | None,
+    json_artifact_path: str | None = None,
 ) -> str:
     # 签名覆盖提交意图，不包含本次生成的任务 ID 和时间。
     # 作用域由 tasks 表的 (session_id, client_request_key) 确定。
@@ -154,6 +155,9 @@ def _submission_hash(
         "budget": budget.as_dict(),
         "parent_task_id": parent_task_id,
     }
+    # 仅显式声明时纳入签名，兼容已有任务和原请求键重试。
+    if json_artifact_path is not None:
+        payload["json_artifact_path"] = json_artifact_path
     snapshot = JsonObject(json.dumps(
         payload,
         ensure_ascii=False,
@@ -220,6 +224,7 @@ def _record_task_event(
     event_type: str,
     *,
     steps: tuple[TaskStep, ...] | None = None,
+    json_artifact_path: str | None = None,
 ) -> None:
     # 事件保存本次已经写入的快照，不从模型总结重建任务事实。
     payload: dict[str, object] = {
@@ -231,6 +236,9 @@ def _record_task_event(
         "plan": task.plan,
         "budget": task.budget.as_dict(),
     }
+    # Worker 从原提交事件读取要求，提交事件与任务行共用事务。
+    if json_artifact_path is not None:
+        payload["json_artifact_path"] = json_artifact_path
     if steps is not None:
         payload["steps"] = [
             {
@@ -374,6 +382,7 @@ class TaskStore:
         plan: str = "",
         budget: JsonObject | None = None,
         parent_task_id: str | None = None,
+        json_artifact_path: str | None = None,
     ) -> TaskSubmission:
         """提交 queued 任务；请求键只在当前会话内去重。"""
         _text("session_id", session_id)
@@ -391,6 +400,7 @@ class TaskStore:
             plan,
             actual_budget,
             parent_task_id,
+            json_artifact_path,
         )
 
         with self.database.transaction() as connection:
@@ -492,6 +502,7 @@ class TaskStore:
                 connection,
                 task,
                 "task_submitted",
+                json_artifact_path=json_artifact_path,
             )
 
         return TaskSubmission(task=task, created=True)

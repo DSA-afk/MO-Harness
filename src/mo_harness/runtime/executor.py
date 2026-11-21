@@ -17,6 +17,7 @@ from mo_harness.security.hooks import HookEngine, HookOutcome
 from mo_harness.security.permissions import Decision, Permissions
 from mo_harness.storage.execution_store import ExecutionStore, ExecutionStoreError
 from mo_harness.storage.task_store import TaskStore, VersionConflict
+from mo_harness.tasks.managed_agent import ManagedReviewTask
 from mo_harness.tasks.models import (
     ContractError,
     InvocationStatus,
@@ -419,7 +420,10 @@ async def run_tool_call(
         # 执行输入直接取自刚登记的运行快照，避免另传一份不同参数。
         call_scope = ev.active_tool_call.set(tool_use_id)
         try:
-            result = await tool.run(running.final_input.as_dict(), call_ctx)
+            if isinstance(tool, ManagedReviewTask):
+                result = await tool.run_managed(execution, running)
+            else:
+                result = await tool.run(running.final_input.as_dict(), call_ctx)
         finally:
             # 成功、异常和取消均恢复原上下文，不污染下一次工具调用。
             ev.active_tool_call.reset(call_scope)
@@ -427,6 +431,9 @@ async def run_tool_call(
         # 文件事实未确认时保留 running；不能转换成已确认的工具失败。
         raise
     except (OSError, ValueError, RuntimeError, KeyError, TypeError, UnicodeError) as exc:
+        if isinstance(tool, ManagedReviewTask):
+            # 子执行含转录和持久化。未确认的异常须保留 running 供收尾核对。
+            raise
         # 捕获集合与当前 Session.TOOL_CRASHES 相同，仅包住实际工具执行。
         # 取消及未列入的异常继续传播，调用保留 running 且无伪造结果。
         result = ToolResult(

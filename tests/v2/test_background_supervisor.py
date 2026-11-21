@@ -9,11 +9,13 @@ import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from mo_harness.storage.database import Database
+from mo_harness.storage.task_store import TaskStore
 from mo_harness.config import CONTEXT_WINDOW
 
 
@@ -65,6 +67,9 @@ def prepared(tmp_path):
     })
     state = SimpleNamespace(calls=[], gate_at=1, entered=threading.Event(),
                             release=threading.Event(), lock=threading.Lock())
+    state.write_path = "result.txt"
+    state.write_content = "独立进程已保存的正文\n"
+    state.response_chunks = None
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -80,18 +85,23 @@ def prepared(tmp_path):
                 if not state.release.wait(20):
                     self.send_error(504)
                     return
-            if number == 1:
-                delta = {"tool_calls": [{"index": 0, "id": "process-write", "function": {
-                    "name": "Write", "arguments": json.dumps({
-                        "file_path": "result.txt", "content": "独立进程已保存的正文\n",
-                    }, ensure_ascii=False),
-                }}]}
+            if state.response_chunks is not None:
+                chunks = state.response_chunks(number)
             else:
-                delta = {"content": "独立后台轮次结束"}
-            chunk = {"choices": [{"delta": delta}],
-                     "usage": {"prompt_tokens": 20, "completion_tokens": 5}}
-            body = ("data: " + json.dumps(chunk, ensure_ascii=False)
-                    + "\n\ndata: [DONE]\n\n").encode("utf-8")
+                if number == 1:
+                    delta = {"tool_calls": [{"index": 0, "id": "process-write", "function": {
+                        "name": "Write", "arguments": json.dumps({
+                            "file_path": state.write_path, "content": state.write_content,
+                        }, ensure_ascii=False),
+                    }}]}
+                else:
+                    delta = {"content": "独立后台轮次结束"}
+                chunks = [{"choices": [{"delta": delta}],
+                           "usage": {"prompt_tokens": 20, "completion_tokens": 5}}]
+            body = (
+                "".join(f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n" for chunk in chunks)
+                + "data: [DONE]\n\n"
+            ).encode("utf-8")
             try:
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
@@ -466,3 +476,128 @@ def test_cli_cancel_is_observed_and_finished_by_independent_worker(prepared):
     assert names[-1] == "background_execution_stopped"
     assert events[-1]["payload"]["reason"] == "cancelled"
     assert not (f.root / "result.txt").exists()
+
+
+@pytest.mark.parametrize("outcome", ["delivered", "cancelled", "worker_exit"])
+def test_managed_review_task_in_independent_worker(prepared, outcome):
+    interrupted = outcome != "delivered"
+    f = prepared(gate_at=2 if interrupted else 0)
+    delegation = "核对编译输出是否支持测试通过的结论"
+    review = {
+        "summary": "仅有编译输出",
+        "findings": ["没有测试执行结果"],
+        "unresolved": ["核对测试日志"],
+    }
+    tool_use_id = "process-review"
+    saved_before_parent = []
+
+    def response_chunks(number):
+        if number == 1:
+            delta = {"tool_calls": [{"index": 0, "id": tool_use_id, "function": {
+                "name": "Task", "arguments": json.dumps({
+                    "subagent_type": "review", "prompt": delegation,
+                }, ensure_ascii=False),
+            }}]}
+            finish_reason = "tool_calls"
+        elif number == 2:
+            delta = {"content": json.dumps(review, ensure_ascii=False)}
+            finish_reason = "stop"
+        else:
+            # 第三次 HTTP 请求抵达时由另一连接读取，确认结果已提交给父轮。
+            with f.database.read() as connection:
+                saved_before_parent.extend(connection.execute(
+                    "SELECT i.invocation_id, i.result_ref, r.content, r.is_error, "
+                    "c.status AS child_status, e.payload_json AS child_result "
+                    "FROM tool_invocations i JOIN tool_results r USING (invocation_id) "
+                    "JOIN tasks c ON c.parent_task_id = i.task_id "
+                    "JOIN task_events e ON e.task_id = c.task_id "
+                    "AND e.event_type = 'managed_child_result_saved' "
+                    "WHERE i.task_id = ? AND i.tool_name = 'Task'", (f.task_id,),
+                ).fetchall())
+            delta = {"content": "父轮已汇总复核结果"}
+            finish_reason = "stop"
+        return [{
+            "choices": [{"delta": delta, "finish_reason": finish_reason}],
+            "usage": {"prompt_tokens": 20, "completion_tokens": 5},
+        }]
+
+    f.state.response_chunks = response_chunks
+    if interrupted:
+        process = f.launch()
+        assert f.state.entered.wait(15)
+        worker = f.capture(f.row()["pid"])
+        if outcome == "cancelled":
+            f.invoke("mo_harness.tasks.worker", "cancel", f.task_id,
+                     "--session", f.session_id, "--request-key", "cancel-review")
+        else:
+            # 子模型响应还未返回，只有 Supervisor 能给这次执行收尾。
+            worker.terminate()
+        assert worker.wait(8)
+        stdout, stderr = process.communicate(timeout=10)
+        assert process.returncode == 1, stderr
+        run = json.loads(stdout)
+    else:
+        run = f.invoke("mo_harness.tasks.supervisor", "run", *f.run_args())
+
+    row = f.row()
+    events = f.invoke("mo_harness.interfaces.tasks", "events", f.task_id,
+                      "--session", f.session_id)["events"]
+    started, = [event for event in events if event["event_type"] == "managed_agent_started"]
+    identity = started["payload"]
+    assert started["attempt_id"] == row["attempt_id"]
+    assert identity["parent_session_id"] == f.session_id
+    assert identity["mode"] == "isolated"
+    parent_request, child_request = f.state.calls[:2]
+    assert "Task" in {tool["function"]["name"] for tool in parent_request["tools"]}
+    assert "tools" not in child_request
+    assert [message["role"] for message in child_request["messages"]] == ["system", "user"]
+    assert child_request["messages"][-1]["content"] == delegation
+    store = TaskStore(f.database)
+    parent = store.get_session(f.session_id)
+    child = store.get_task(identity["child_task_id"])
+    assert child.parent_task_id == f.task_id and child.session_id == identity["child_session_id"]
+    assert store.get_session(child.session_id).parent_session_id == parent.session_id
+    transcript = Path(parent.transcript_path).parent / identity["transcript_ref"]
+    records = [json.loads(line) for line in transcript.read_text(encoding="utf-8").splitlines()]
+    assert {entry["sessionId"] for entry in records} == {identity["child_session_id"]}
+    assert records[0]["message"]["content"] == delegation
+
+    if interrupted:
+        assert child.status.value == run["task_status"] == "needs_review"
+        assert run["worker_returncode"] != 0 and row["finished_at"] is None
+        if outcome == "cancelled":
+            assert run["worker_returncode"] == 1 and row["cancel_observed_at"] is not None
+            assert events[-1]["event_type"] == "background_needs_review"
+        else:
+            assert row["cancel_observed_at"] is None
+            assert events[-1]["event_type"] == "background_supervisor_needs_review"
+        assert row["uncertain"] == 1 and row["requests_used"] == len(f.state.calls) == 2
+        assert row["tokens_charged"] == CONTEXT_WINDOW + 25
+        with f.database.read() as connection:
+            invocation = connection.execute(
+                "SELECT status, result_ref FROM tool_invocations WHERE invocation_id = ?",
+                (identity["invocation_id"],),
+            ).fetchone()
+        assert tuple(invocation) == ("running", None)
+        assert len(records) == 1
+        assert not any(event["event_type"] == "tool_result_saved" for event in events)
+        return
+
+    assert run["task_status"] == "paused" and run["worker_returncode"] == 0
+    assert json.loads(row["result_json"])["text"] == "父轮已汇总复核结果"
+    assert row["requests_used"] == len(f.state.calls) == 3 and row["tokens_charged"] == 75
+    saved, = saved_before_parent
+    assert saved["child_status"] == "succeeded"
+    assert json.loads(saved["child_result"])["result_ref"] == saved["result_ref"]
+    delivered, = [event for event in events if event["event_type"] == "tool_result_saved"]
+    assert delivered["attempt_id"] == started["attempt_id"]
+    assert delivered["payload"]["invocation_id"] == identity["invocation_id"] == saved["invocation_id"]
+    assert delivered["payload"]["result_ref"] == saved["result_ref"]
+    tool_message, = [message for message in f.state.calls[2]["messages"] if message["role"] == "tool"]
+    assert tool_message["tool_call_id"] == tool_use_id and tool_message["content"] == saved["content"]
+    assert saved["is_error"] == 0 and json.loads(saved["content"]) == {
+        **review, "status": "succeeded", "artifact_refs": [],
+        "child_session_id": identity["child_session_id"],
+        "usage": {"requests": 1, "tokens": {"prompt_tokens": 20, "completion_tokens": 5}},
+    }
+    assert json.loads(records[1]["message"]["content"]) == review

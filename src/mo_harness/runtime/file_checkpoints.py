@@ -66,6 +66,73 @@ def _read(path: Path, permissions: Permissions) -> bytes | None:
     return data
 
 
+def _reject_artifact_constant(value: str) -> None:
+    # json.loads 默认接受 NaN 和 Infinity，验收按 JSON 语法拒绝这些常量。
+    raise ValueError(f"非法 JSON 常量 {value}")
+
+
+def verify_json_artifact(
+    connection, task_id: str, attempt_id: str, relative_path: str,
+    permissions: Permissions | None,
+) -> dict:
+    """核对本次执行已确认的文件写入，返回可入库的验收证据。"""
+    evidence = {"path": relative_path, "passed": False}
+    if permissions is None:
+        return {**evidence, "reason": "缺少后台会话权限"}
+
+    try:
+        # 复用受控文件的工作区、链接限制及现有 Read 权限。
+        path = _path(str(permissions.requested_project / relative_path), permissions)
+        if permissions.decide("Read", {"file_path": str(path)}, True).verdict != "allow":
+            return {**evidence, "reason": "当前权限不允许读取产物"}
+    except (FileCheckpointError, OSError):
+        return {**evidence, "reason": "产物路径不可访问或超出受控边界"}
+
+    # 先核对最新文件事实再读内容，避免读取无本次写入凭证的同名旧文件。
+    row = connection.execute(
+        """
+        SELECT f.written_hash, f.state, i.invocation_id, i.task_id,
+               i.attempt_id, i.status, r.is_error
+        FROM file_checkpoints f
+        JOIN tool_invocations i USING (invocation_id)
+        LEFT JOIN tool_results r
+          ON r.invocation_id = i.invocation_id AND r.result_ref = i.result_ref
+        WHERE f.path = ?
+        ORDER BY f.seq DESC LIMIT 1
+        """,
+        (str(path),),
+    ).fetchone()
+    if (
+        row is None
+        or row["task_id"] != task_id
+        or row["attempt_id"] != attempt_id
+        or row["state"] != "written"
+        or row["status"] != "succeeded"
+        or row["is_error"] != 0
+    ):
+        return {**evidence, "reason": "没有本次执行已确认的产物写入"}
+
+    try:
+        data = _read(path, permissions)
+    except (FileCheckpointError, OSError):
+        return {**evidence, "reason": "读取产物失败或文件不符合受控限制"}
+    if data is None:
+        return {**evidence, "reason": "产物文件不存在"}
+    digest = _digest(data)
+    if digest != row["written_hash"]:
+        return {**evidence, "reason": "产物内容与确认写入的内容不一致"}
+    try:
+        json.loads(data.decode("utf-8"), parse_constant=_reject_artifact_constant)
+    except (ValueError, RecursionError):
+        return {**evidence, "reason": "产物不是可解析的 UTF-8 JSON"}
+
+    # 只持久化引用和摘要，文件正文及解析出的值留在验收进程内。
+    return {
+        **evidence, "passed": True, "sha256": digest,
+        "artifact_ref": f"file:{row['invocation_id']}",
+    }
+
+
 def _bound(execution: ExecutionStore, invocation_id: str, permissions: Permissions):
     invocation = execution.get_invocation(invocation_id)
     if invocation is None or invocation.tool_name not in {"Write", "Edit"}:

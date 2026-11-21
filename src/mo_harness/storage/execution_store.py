@@ -1,7 +1,7 @@
 """执行尝试、调用输入、审批与授权事实的事务存储。
 
 受信任运行时计算策略；本模块核验持久身份及审批事实后条件写入。
-不执行工具，不修改任务状态；状态、事件和 outbox 共用短事务。
+受管理子任务的终态随父工具结果提交，状态、事件和 outbox 共用短事务。
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ from mo_harness.storage.task_store import VersionConflict
 from mo_harness.security.permissions import MODES, Decision
 from mo_harness.storage.database import Database
 from mo_harness.storage.event_store import append_event
+from mo_harness.storage.managed_child_store import save_review_child_result
 from mo_harness.tasks.models import (
     ContractError,
     InvocationStatus,
@@ -977,7 +978,7 @@ class ExecutionStore:
                 return current
 
             # 这里记录已发生的事实；任务随后停止也不能抹掉实际返回值。
-            # 不在此重新授权、执行工具或改变任务生命周期。
+            # 父任务生命周期仍由 Worker 收尾。
             result_ref = str(uuid.uuid4())
             now = datetime.now(UTC)
             updated = replace(
@@ -1028,6 +1029,9 @@ class ExecutionStore:
                     ensure_ascii=False,
                 )),
             )
+            if current.tool_name == "Task":
+                # 子任务终态和父工具结果共享本事务，父轮随后才收到结果。
+                save_review_child_result(connection, updated, result)
         return updated
 
     def get_tool_result(self, invocation_id: str) -> ToolResult | None:

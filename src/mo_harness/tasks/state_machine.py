@@ -65,6 +65,8 @@ _TASK_TRANSITIONS = {
     TaskStatus.PAUSED: frozenset({
         TaskStatus.QUEUED,
         TaskStatus.CANCELLED,
+        # 完成入口必须提供程序验收事实，此处只开放迁移形状。
+        TaskStatus.SUCCEEDED,
     }),
     TaskStatus.RECOVERING: frozenset({
         TaskStatus.QUEUED,
