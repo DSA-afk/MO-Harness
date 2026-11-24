@@ -87,15 +87,20 @@ def _saved_tool_result(
     invocation: ToolInvocation,
 ) -> ToolResult:
     """供结果重读与重复提交比对共用；不能把损坏引用当作无结果。"""
+    row = connection.execute(
+        "SELECT * FROM tool_results WHERE result_ref = ?",
+        (invocation.result_ref,),
+    ).fetchone()
+    return tool_result_from_row(invocation, row)
+
+
+def tool_result_from_row(invocation: ToolInvocation, row: sqlite3.Row | None) -> ToolResult:
+    """恢复批读与单次查询使用相同的结果归属、版本和输入校验。"""
     if (
         invocation.result_ref is None
         or invocation.status not in (InvocationStatus.SUCCEEDED, InvocationStatus.FAILED)
     ):
         raise ExecutionStoreError("调用尚无有效的已确认结果引用")
-    row = connection.execute(
-        "SELECT * FROM tool_results WHERE result_ref = ?",
-        (invocation.result_ref,),
-    ).fetchone()
     if row is None:
         raise ExecutionStoreError("调用引用的工具结果不存在")
     expected_status = (
@@ -939,6 +944,11 @@ class ExecutionStore:
         result: ToolResult,
     ) -> ToolInvocation:
         """受信任运行时提交实际返回值；不接受模型或客户端宣称的完成。"""
+        with self.database.transaction() as connection:
+            return self._record_tool_result_in(connection, running, result)
+
+    def _record_tool_result_in(self, connection, running, result):
+        # 子执行者在同一事务追加关槽和唤醒；原调用版本与结果校验同源。
         if (
             not isinstance(running, ToolInvocation)
             or running.status != InvocationStatus.RUNNING
@@ -954,84 +964,83 @@ class ExecutionStore:
         # 固定本次要提交的值；没有真实返回时，调用方不能构造成功结果补位。
         result = ToolResult(result.content, result.is_error)
 
-        with self.database.transaction() as connection:
-            row = connection.execute(
-                "SELECT * FROM tool_invocations WHERE invocation_id = ?",
-                (running.invocation_id,),
-            ).fetchone()
-            if row is None:
-                raise ExecutionStoreError("调用不存在")
-            current = _invocation_from_row(row)
-            if current != running:
-                # 仅接受同一运行快照的相同结果补存，不重复调用工具或生成事件。
-                if (
-                    current.status not in (InvocationStatus.SUCCEEDED, InvocationStatus.FAILED)
-                    or current.version != running.version + 1
-                    or replace(
-                        current, status=InvocationStatus.RUNNING,
-                        version=running.version, result_ref=None,
-                    ) != running
-                ):
-                    raise VersionConflict("结果对应的运行快照已经变化")
-                if _saved_tool_result(connection, current) != result:
-                    raise ExecutionConflict("同一运行已保存不同结果，不能覆盖")
-                return current
+        row = connection.execute(
+            "SELECT * FROM tool_invocations WHERE invocation_id = ?",
+            (running.invocation_id,),
+        ).fetchone()
+        if row is None:
+            raise ExecutionStoreError("调用不存在")
+        current = _invocation_from_row(row)
+        if current != running:
+            # 仅接受同一运行快照的相同结果补存，不重复调用工具或生成事件。
+            if (
+                current.status not in (InvocationStatus.SUCCEEDED, InvocationStatus.FAILED)
+                or current.version != running.version + 1
+                or replace(
+                    current, status=InvocationStatus.RUNNING,
+                    version=running.version, result_ref=None,
+                ) != running
+            ):
+                raise VersionConflict("结果对应的运行快照已经变化")
+            if _saved_tool_result(connection, current) != result:
+                raise ExecutionConflict("同一运行已保存不同结果，不能覆盖")
+            return current
 
-            # 这里记录已发生的事实；任务随后停止也不能抹掉实际返回值。
-            # 父任务生命周期仍由 Worker 收尾。
-            result_ref = str(uuid.uuid4())
-            now = datetime.now(UTC)
-            updated = replace(
-                current,
-                status=(InvocationStatus.FAILED if result.is_error else InvocationStatus.SUCCEEDED),
-                result_ref=result_ref,
-                version=current.version + 1,
-            )
-            connection.execute(
-                "INSERT INTO tool_results (result_ref, invocation_id, running_version, "
-                "input_hash, content, is_error, completed_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (
-                    result_ref, current.invocation_id, current.version,
-                    current.input_hash, result.content, int(result.is_error),
-                    now.isoformat(timespec="microseconds"),
-                ),
-            )
-            cursor = connection.execute(
-                "UPDATE tool_invocations SET status = ?, version = ?, result_ref = ? "
-                "WHERE invocation_id = ? AND version = ? AND input_hash = ? "
-                "AND status = ? AND attempt_id = ?",
-                (
-                    updated.status.value, updated.version, result_ref,
-                    current.invocation_id, current.version, current.input_hash,
-                    InvocationStatus.RUNNING.value, current.attempt_id,
-                ),
-            )
-            if cursor.rowcount != 1:
-                raise VersionConflict("结果条件更新未命中当前运行")
-            # 事件只携带结果引用及输入身份，避免正文再复制进兼容日志。
-            # 正文、状态、版本、事件与 outbox 共用事务，任一步失败整体回滚。
-            append_event(
-                connection,
-                event_id=str(uuid.uuid4()),
-                task_id=current.task_id,
-                attempt_id=current.attempt_id,
-                occurred_at=now,
-                event_type="tool_result_saved",
-                payload=JsonObject(json.dumps(
-                    {
-                        "invocation_id": current.invocation_id,
-                        "running_version": current.version,
-                        "invocation_version": updated.version,
-                        "input_hash": current.input_hash,
-                        "status": updated.status.value,
-                        "result_ref": result_ref,
-                    },
-                    ensure_ascii=False,
-                )),
-            )
-            if current.tool_name == "Task":
-                # 子任务终态和父工具结果共享本事务，父轮随后才收到结果。
-                save_review_child_result(connection, updated, result)
+        # 这里记录已发生的事实；任务随后停止也不能抹掉实际返回值。
+        # 父任务生命周期仍由 Worker 收尾。
+        result_ref = str(uuid.uuid4())
+        now = datetime.now(UTC)
+        updated = replace(
+            current,
+            status=(InvocationStatus.FAILED if result.is_error else InvocationStatus.SUCCEEDED),
+            result_ref=result_ref,
+            version=current.version + 1,
+        )
+        connection.execute(
+            "INSERT INTO tool_results (result_ref, invocation_id, running_version, "
+            "input_hash, content, is_error, completed_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                result_ref, current.invocation_id, current.version,
+                current.input_hash, result.content, int(result.is_error),
+                now.isoformat(timespec="microseconds"),
+            ),
+        )
+        cursor = connection.execute(
+            "UPDATE tool_invocations SET status = ?, version = ?, result_ref = ? "
+            "WHERE invocation_id = ? AND version = ? AND input_hash = ? "
+            "AND status = ? AND attempt_id = ?",
+            (
+                updated.status.value, updated.version, result_ref,
+                current.invocation_id, current.version, current.input_hash,
+                InvocationStatus.RUNNING.value, current.attempt_id,
+            ),
+        )
+        if cursor.rowcount != 1:
+            raise VersionConflict("结果条件更新未命中当前运行")
+        # 事件只携带结果引用及输入身份，避免正文再复制进兼容日志。
+        # 正文、状态、版本、事件与 outbox 共用事务，任一步失败整体回滚。
+        append_event(
+            connection,
+            event_id=str(uuid.uuid4()),
+            task_id=current.task_id,
+            attempt_id=current.attempt_id,
+            occurred_at=now,
+            event_type="tool_result_saved",
+            payload=JsonObject(json.dumps(
+                {
+                    "invocation_id": current.invocation_id,
+                    "running_version": current.version,
+                    "invocation_version": updated.version,
+                    "input_hash": current.input_hash,
+                    "status": updated.status.value,
+                    "result_ref": result_ref,
+                },
+                ensure_ascii=False,
+            )),
+        )
+        if current.tool_name == "Task":
+            # 子任务终态和父工具结果共享本事务，父轮随后才收到结果。
+            save_review_child_result(connection, updated, result)
         return updated
 
     def get_tool_result(self, invocation_id: str) -> ToolResult | None:

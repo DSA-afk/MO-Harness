@@ -25,6 +25,7 @@ import httpx
 
 from mo_harness.config import config_dir, workspace_root
 from mo_harness.security import processes
+from mo_harness.security.offline import offline_command
 from mo_harness.tools.base import Tool, ToolContext, ToolResult
 
 # 协议版本、客户端标识与超时保持冻结原版的值。
@@ -64,6 +65,7 @@ class ServerConfig:
     headers: dict[str, str] = field(default_factory=dict)
     timeout: float = DEFAULT_TIMEOUT
     cwd: Path | None = None
+    offline: bool = False
 
     def fingerprint(self) -> str:
         """生成配置及相关脚本修改时间的指纹。"""
@@ -161,14 +163,16 @@ class StdioConnection:
                 self.stderr_log.parent.mkdir(parents=True, exist_ok=True)
                 # 无缓冲写入使同一事件循环内的其他连接能看到最新文件大小。
                 self._stderr_file = self.stderr_log.open("ab", buffering=0)
+            argv = [self.config.command, *self.config.args]
+            if self.config.offline:
+                argv = offline_command(*argv)
             self._process = await processes.start_exec(
-                self.config.command,
-                *self.config.args,
+                *argv,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 # 即使不保存日志，也必须读取并限制服务器的 stderr 输出。
                 stderr=asyncio.subprocess.PIPE,
-                env=server_env(self.config.env),
+                env={} if self.config.offline else server_env(self.config.env),
                 cwd=self.config.cwd,
                 limit=STDIO_LINE_LIMIT,
                 startup=self._startup,

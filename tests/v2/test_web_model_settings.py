@@ -156,3 +156,48 @@ def test_any_model_can_be_saved_without_switching_or_changing_default(configured
                    version=saved["version"], model_id=other.id, base_url=saved["base_url"], api_key="")
     assert applied["ok"] and applied["applied"] and session.model.id == other.id
     assert applied["active_model"] == other.id and config.load_settings().default_model == other.id
+
+
+def test_add_and_delete_update_local_catalog_without_switching_session(configured, monkeypatch):
+    app, session, home = configured
+    (home / "settings.toml").write_text('default_model = "original"\n', encoding="utf-8")
+    (home / "models.toml").write_text(
+        '[models.preset]\nbase_url = "https://preset.invalid/v1"\nkey_env = "MO_SETTINGS_OLD_KEY"\n',
+        encoding="utf-8",
+    )
+    panel = app.state.panel
+    panel.models["preset"] = config.load_models()["preset"]
+    original = session.model
+    add = {"source_model": None, "model_id": "new-model", "base_url": "https://added.invalid/v1",
+           "apply_to_tab": False, "make_default": False}
+
+    assert not call(app, "add", **add)["ok"]  # 新模型无法借用原条目的密钥。
+    created = call(app, "add", api_key="new-fixture-only", **add)
+    assert created["ok"] and created["models"] == ["original", "preset", "new-model"]
+    assert session.model is original and config.load_settings().default_model == original.id
+    reloaded = config.load_models()["new-model"]
+    assert not reloaded.extra_body and config.api_key_for(reloaded) == "new-fixture-only"
+    assert not call(app, "add", api_key="duplicate-fixture-only", **add)["ok"]
+
+    selected = call(app, source_model="preset")
+    deleting = {"source_model": "preset", "version": selected["version"]}
+    assert not call(app, "delete", source_model="preset", version="stale")["ok"]
+    before = (home / "web-models.json").read_bytes()
+    with monkeypatch.context() as patch:
+        def fail_replace(*args):
+            raise OSError("fixture write failure")
+        patch.setattr(config.os, "replace", fail_replace)
+        assert not call(app, "delete", **deleting)["ok"]
+    assert (home / "web-models.json").read_bytes() == before and "preset" in panel.models
+
+    deleted = call(app, "delete", **deleting)
+    assert deleted["ok"] and deleted["models"] == ["original", "new-model"]
+    assert "preset" not in config.load_models() and "preset" not in session.models
+    assert "[models.preset]" in (home / "models.toml").read_text(encoding="utf-8")
+    active = call(app)
+    assert "正在使用" in call(app, "delete", version=active["version"])["error"]
+    session.set_model(panel.models["new-model"])
+    assert "默认模型" in call(app, "delete", source_model=original.id, version=active["version"])["error"]
+
+    restored = call(app, "add", api_key="restore-fixture-only", **{**add, "model_id": "preset"})
+    assert restored["ok"] and config.load_models()["preset"].base_url == add["base_url"]

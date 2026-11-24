@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 
@@ -145,6 +146,8 @@ def _submission_hash(
     budget: JsonObject,
     parent_task_id: str | None,
     json_artifact_path: str | None = None,
+    review_sources: tuple[str, ...] = (),
+    acceptance_spec: JsonObject | None = None,
 ) -> str:
     # 签名覆盖提交意图，不包含本次生成的任务 ID 和时间。
     # 作用域由 tasks 表的 (session_id, client_request_key) 确定。
@@ -158,6 +161,11 @@ def _submission_hash(
     # 仅显式声明时纳入签名，兼容已有任务和原请求键重试。
     if json_artifact_path is not None:
         payload["json_artifact_path"] = json_artifact_path
+    # 空范围沿用旧请求签名；改变共享范围属于新的提交意图。
+    if review_sources:
+        payload["review_sources"] = list(review_sources)
+    if acceptance_spec is not None:
+        payload["acceptance_spec"] = acceptance_spec.as_dict()
     snapshot = JsonObject(json.dumps(
         payload,
         ensure_ascii=False,
@@ -225,6 +233,8 @@ def _record_task_event(
     *,
     steps: tuple[TaskStep, ...] | None = None,
     json_artifact_path: str | None = None,
+    review_sources: tuple[str, ...] = (),
+    acceptance_spec: JsonObject | None = None,
 ) -> None:
     # 事件保存本次已经写入的快照，不从模型总结重建任务事实。
     payload: dict[str, object] = {
@@ -239,6 +249,10 @@ def _record_task_event(
     # Worker 从原提交事件读取要求，提交事件与任务行共用事务。
     if json_artifact_path is not None:
         payload["json_artifact_path"] = json_artifact_path
+    if review_sources:
+        payload["review_sources"] = list(review_sources)
+    if acceptance_spec is not None:
+        payload["acceptance_spec"] = acceptance_spec.as_dict()
     if steps is not None:
         payload["steps"] = [
             {
@@ -363,15 +377,19 @@ class TaskStore:
 
         return record
 
-    def get_session(self, session_id: str) -> SessionRecord | None:
+    @contextmanager
+    def session_view(self, session_id: str):
+        """先检查输入，再在同一读视图内交付会话及其关联记录。"""
         _text("session_id", session_id)
-
         with self.database.read() as connection:
             row = connection.execute(
-                "SELECT * FROM sessions WHERE session_id = ?",
-                (session_id,),
+                "SELECT * FROM sessions WHERE session_id = ?", (session_id,),
             ).fetchone()
-            return None if row is None else _session_from_row(row)
+            yield connection, None if row is None else _session_from_row(row)
+
+    def get_session(self, session_id: str) -> SessionRecord | None:
+        with self.session_view(session_id) as (_, session):
+            return session
 
     def submit_task(
         self,
@@ -383,10 +401,20 @@ class TaskStore:
         budget: JsonObject | None = None,
         parent_task_id: str | None = None,
         json_artifact_path: str | None = None,
+        review_sources: tuple[str, ...] = (),
+        acceptance_spec: JsonObject | None = None,
     ) -> TaskSubmission:
         """提交 queued 任务；请求键只在当前会话内去重。"""
         _text("session_id", session_id)
         _text("goal", goal)
+        # 只由提交方指定原文共享范围。排序去重后，等价授权可幂等重试。
+        if not isinstance(review_sources, tuple) or any(
+            not isinstance(source, str)
+            or not (source == "dialogue" or (source.startswith("Read:") and source[5:].strip()))
+            for source in review_sources
+        ):
+            raise ContractError("review_sources 只接受 dialogue 或 Read:文件路径")
+        review_sources = tuple(sorted(set(review_sources)))
 
         if request_key is not None:
             _text("request_key", request_key)
@@ -401,6 +429,8 @@ class TaskStore:
             actual_budget,
             parent_task_id,
             json_artifact_path,
+            review_sources,
+            acceptance_spec,
         )
 
         with self.database.transaction() as connection:
@@ -503,13 +533,18 @@ class TaskStore:
                 task,
                 "task_submitted",
                 json_artifact_path=json_artifact_path,
+                review_sources=review_sources,
+                acceptance_spec=acceptance_spec,
             )
 
         return TaskSubmission(task=task, created=True)
 
-    def get_task(self, task_id: str) -> TaskState | None:
+    def get_task(
+        self, task_id: str, *, connection: sqlite3.Connection | None = None,
+    ) -> TaskState | None:
         _text("task_id", task_id)
-
+        if connection is not None:
+            return _load_task(connection, task_id)
         with self.database.read() as connection:
             return _load_task(connection, task_id)
 

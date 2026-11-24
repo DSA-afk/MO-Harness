@@ -178,69 +178,71 @@ def append_jsonl(
     timeout: float = 5.0,
 ) -> bool:
     """追加记录；相同身份且内容一致时返回 False，否则返回 True。"""
-    target = Path(path).expanduser().resolve()
-    target.parent.mkdir(parents=True, exist_ok=True)
-
-    # 普通消息沿用原来的 JSON 序列化选项和平台换行。
-    # 稳定身份只用于任务事件，普通消息不在这里按正文去重。
-    encoded = (
-        json.dumps(entry, ensure_ascii=False) + os.linesep
-    ).encode("utf-8")
-
-    expected: str | None = None
+    key = None
     if identity is not None:
         key, value = identity
-        if (
-            not isinstance(key, str)
-            or not isinstance(value, str)
-            or not key
-            or not value
-            or entry.get(key) != value
-        ):
+        if (not isinstance(key, str) or not key or not isinstance(value, str)
+                or not value or entry.get(key) != value):
             raise JsonlWriteError("稳定身份必须与记录字段一致")
-        expected = _canonical(entry)
+    return bool(append_jsonl_batch(path, (entry,), identity_key=key, timeout=timeout))
 
-    with _locked(target, timeout):
-        with target.open("a+b") as handle:
-            _finish_tail(target, handle)
-            found = False
 
-            if identity is not None:
-                key, value = identity
-                handle.seek(0)
+def _existing_ids(handle: BinaryIO, key: str, expected: dict[str, str]) -> set[str]:
+    # 持锁扫描一次整份混合日志。仅解析到同一身份时比较完整内容，包括 JSON 类型。
+    found = set()
+    ordered = iter(expected)
+    handle.seek(0)
+    for raw in handle:
+        if not raw.strip():
+            continue
+        try:
+            saved = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError) as error:
+            raise JsonlWriteError("日志中存在无效 JSON 行，不能确认事件投递") from error
+        if not isinstance(saved, dict):
+            raise JsonlWriteError("日志记录必须是 JSON 对象，不能确认事件投递")
+        value = saved.get(key)
+        if not isinstance(value, str) or value not in expected:
+            continue
+        try:
+            matches = _canonical(saved) == expected[value]
+        except (TypeError, ValueError) as error:
+            raise JsonlConflict("稳定身份对应无效记录") from error
+        if not matches:
+            raise JsonlConflict("稳定身份已经对应不同记录")
+        if value not in found:
+            # 中断只会留下页的前缀；已有后项却缺少前项时不能在末尾倒序补写。
+            if next(ordered) != value:
+                raise JsonlConflict("日志中的事件顺序与待投递页不一致")
+            found.add(value)
+    return found
 
-                for raw in handle:
-                    if not raw.strip():
-                        continue
-                    try:
-                        saved = json.loads(raw.decode("utf-8"))
-                    except (UnicodeDecodeError, ValueError) as error:
-                        raise JsonlWriteError(
-                            "日志中存在无效 JSON 行，不能确认事件投递"
-                        ) from error
 
-                    if not isinstance(saved, dict):
-                        raise JsonlWriteError(
-                            "日志记录必须是 JSON 对象，不能确认事件投递"
-                        )
-                    if saved.get(key) != value:
-                        continue
+def append_jsonl_batch(
+    path: Path, entries: tuple[dict[str, Any], ...], *,
+    identity_key: str | None, timeout: float = 5.0,
+) -> int:
+    """按输入顺序追加一页记录，返回新增行数；全部同步后才允许确认。"""
+    target = Path(path).expanduser().resolve()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    # 先验证整页可按原格式编码，再取得写锁；坏输入不会改动日志尾部。
+    encoded = [(json.dumps(entry, ensure_ascii=False) + os.linesep).encode("utf-8") for entry in entries]
+    expected = {}
+    if identity_key is not None:
+        for entry in entries:
+            value = entry.get(identity_key)
+            if not isinstance(value, str) or not value or value in expected:
+                raise JsonlWriteError("批内稳定身份必须是唯一的非空字符串")
+            expected[value] = _canonical(entry)
 
-                    try:
-                        matches = _canonical(saved) == expected
-                    except (TypeError, ValueError) as error:
-                        raise JsonlConflict("稳定身份对应无效记录") from error
-
-                    if not matches:
-                        raise JsonlConflict("稳定身份已经对应不同记录")
-                    found = True
-
-            if not found:
-                handle.seek(0, os.SEEK_END)
-                handle.write(encoded)
-
-            # 即使已找到记录，也先同步文件，再允许调用方确认 outbox。
-            handle.flush()
-            os.fsync(handle.fileno())
-
-    return not found
+    with _locked(target, timeout), target.open("a+b") as handle:
+        _finish_tail(target, handle)
+        found = _existing_ids(handle, identity_key, expected) if identity_key is not None else set()
+        handle.seek(0, os.SEEK_END)
+        for entry, line in zip(entries, encoded):
+            if identity_key is None or entry[identity_key] not in found:
+                handle.write(line)
+        # 即使全部事件已由上次写入，也先同步文件，再交给 outbox 确认。
+        handle.flush()
+        os.fsync(handle.fileno())
+    return len(entries) - len(found)

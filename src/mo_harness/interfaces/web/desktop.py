@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import sys
-from pathlib import Path
 from urllib.parse import urlsplit
+
+from mo_harness.interfaces.web.frontend import frontend_directory
 
 
 class WindowControls:
@@ -42,7 +43,7 @@ class WindowControls:
         return {"maximized": self._maximized}
 
     def close(self) -> None:
-        # 与原浏览器窗口一致：关闭视图不终止服务端正在运行的任务。
+        # 销毁原生窗口后桌面进程退出，启动它的工作台据此收尾。
         self._current_window().destroy()
 
     def _publish(self, maximized: bool) -> None:
@@ -84,7 +85,7 @@ def main() -> None:
     window.events.restored += controls._on_restored
     # 沿用本机 WebView2，无额外浏览器下载；会话数据仍由原 Web 服务负责。
     # 窗口／任务栏使用同一 MO 图标；按模块定位资源，避免启动目录改变后丢失。
-    icon = Path(__file__).with_name("static") / "app-icon.ico"
+    icon = frontend_directory() / "app-icon.ico"
     webview.start(gui="edgechromium", private_mode=True, icon=str(icon))
 
 

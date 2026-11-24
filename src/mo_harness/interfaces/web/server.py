@@ -27,15 +27,19 @@ import sys
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable
+from email.utils import formatdate
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from mo_harness.config import ConfigError, MissingKey, ModelSpec, api_key_for, load_secrets, save_model_connection
+from mo_harness.config import (
+    ConfigError, MissingKey, ModelSpec, api_key_for, delete_model_connection,
+    load_secrets, save_model_connection,
+)
 from mo_harness.providers.client import OpenAICompatProvider
 from mo_harness.core import events as ev
 from mo_harness.extensions.mcp_client import McpManager
@@ -46,6 +50,7 @@ from mo_harness.interfaces.preview import (
     read_file,
 )
 from mo_harness.interfaces.repl.terminal import run_async_command, run_command
+from mo_harness.interfaces.web.frontend import frontend_directory
 from mo_harness.interfaces.web.vendor import (
     design_dir,
     design_ready,
@@ -55,11 +60,21 @@ from mo_harness.interfaces.web.vendor import (
 from mo_harness.runtime.loop import Session
 from mo_harness.security import processes
 
-# 静态页面仍与 server.py 相邻，随 web 目录一起迁移。
-STATIC = Path(__file__).parent / "static"
+STATIC = frontend_directory()
 POLICY_VIOLATION = 1008
 CDN = "https://cdn.jsdelivr.net"  # 代码查看器、3D 库和字体从此加载；参见 index.html
 QUIET_EVENTS = (ev.HookContext,)  # 体积大且仅在转录中有用
+
+def _asset_revision(paths: list[Path]) -> tuple[str, float]:
+    """以文件名、纳秒修改时间和大小标识一组本地资源，轮询时只读元数据。"""
+    digest = hashlib.sha256()
+    latest = 0.0
+    for path in paths:
+        stat = path.stat()
+        digest.update(f"{path.name}:{stat.st_mtime_ns}:{stat.st_size}\n".encode())
+        latest = max(latest, stat.st_mtime)
+    return digest.hexdigest()[:16], latest
+
 
 def mcp_servers(manager: McpManager | None) -> list[dict[str, Any]]:
     """每个已配置 MCP 服务器一行，用于面板的侧栏和场景。"""
@@ -598,37 +613,56 @@ class Panel:
             tab = self.tabs.get(str(message.get("tab")))
             if tab is None:
                 raise ConfigError("当前会话已关闭，请重新打开模型设置")
-            apply = message.get("apply_to_tab", True) is True
+            action = message.get("action")
+            if action not in ("get", "save", "add", "delete"):
+                raise ConfigError("未知模型设置操作")
+            saving = action in ("save", "add")
+            apply = saving and message.get("apply_to_tab", True) is True
             source_id = message.get("source_model")
-            # 选择编辑项不等于切换会话；从同一模型注册表读取任意已配置项。
-            model = self.models.get(source_id)
-            if model is None or model.id != source_id:
-                raise ConfigError("当前模型已变化，请重新打开设置核对")
-            version = hashlib.sha256(json.dumps(dataclasses.asdict(model), sort_keys=True).encode()).hexdigest()
-            if message.get("action") == "save":
+            # 新增从空配置开始，编辑和删除都需核对所选条目的版本。
+            model = None
+            if action != "add":
+                model = self.models.get(source_id)
+                if model is None or model.id != source_id:
+                    raise ConfigError("当前模型已变化，请重新打开设置核对")
+                version = hashlib.sha256(json.dumps(dataclasses.asdict(model), sort_keys=True).encode()).hexdigest()
+                if action != "get" and message.get("version") != version:
+                    raise ConfigError("模型设置已变化，请重新打开设置核对")
+            sessions = [current.session for current in self.tabs.values()] + list(self._pending_sessions)
+            if saving:
                 if apply and tab.turn is not None and not tab.turn.done():
                     raise ConfigError("当前任务正在执行，请等待结束后再保存模型设置")
-                if message.get("version") != version:
-                    raise ConfigError("模型设置已变化，请重新打开设置核对")
                 values = [message.get(name, "") for name in ("model_id", "base_url", "api_key")]
                 if not all(isinstance(value, str) for value in values):
                     raise ConfigError("模型设置字段格式无效")
-                if values[0].strip() != source_id and values[0].strip() in self.models:
-                    raise ConfigError("该模型名已存在，请从模型列表切换后再编辑")
+                if (model is None or values[0].strip() != model.id) and values[0].strip() in self.models:
+                    raise ConfigError("该模型名已存在，请从模型列表选择后再编辑")
                 model = save_model_connection(model, *values,
                                               make_default=message.get("make_default", True) is True)
                 # 保存完成才切换运行中的连接；不修改其他会话的模型对象或触发模型请求。
                 self.models[model.id] = model
-                for current in self.tabs.values():
-                    current.session.models[model.id] = model
-                if isinstance(tab.session.provider, OpenAICompatProvider):
-                    tab.session.provider._secrets = load_secrets()
-                if apply:
-                    tab.session.set_model(model)
-                    self.broadcast(tab.state())
-                    self.broadcast(self.tabs_payload())
-            elif message.get("action") != "get":
-                raise ConfigError("未知模型设置操作")
+                secrets = load_secrets()
+                for session in sessions:
+                    session.models[model.id] = model
+                    if isinstance(session.provider, OpenAICompatProvider):
+                        session.provider._secrets = secrets
+            elif action == "delete":
+                # 正在创建的会话也可能已选中此模型，必须一并保护。
+                if len(self.models) <= 1:
+                    raise ConfigError("至少需要保留一个模型")
+                if any(session.model.id == source_id for session in sessions):
+                    raise ConfigError("有会话正在使用该模型，请先切换模型再删除")
+                delete_model_connection(source_id)
+                self.models.pop(source_id)
+                for session in sessions:
+                    session.models.pop(source_id, None)
+                model = tab.session.model  # 删除后回到当前会话所用模型的编辑项。
+            if action != "get":
+                self.broadcast({"type": "ModelCatalog", "models": list(self.models)})
+            if apply:
+                tab.session.set_model(model)
+                self.broadcast(tab.state())
+                self.broadcast(self.tabs_payload())
             try:
                 api_key_for(model)
                 has_key = True
@@ -636,13 +670,13 @@ class Panel:
                 has_key = False
             response.update(ok=True, model_id=model.id, base_url=model.base_url,
                             has_api_key=has_key, models=list(self.models),
-                            active_model=tab.session.model.id, applied=apply and message.get("action") == "save",
+                            active_model=tab.session.model.id, applied=apply,
                             version=hashlib.sha256(json.dumps(dataclasses.asdict(model), sort_keys=True).encode()).hexdigest(),
-                            saved=message.get("action") == "save")
+                            saved=saving)
         except ConfigError as error:
             response["error"] = str(error)
         except (OSError, ValueError, TypeError):
-            response["error"] = "模型设置保存未确认，请重新打开设置核对"
+            response["error"] = "模型设置操作未确认，请重新打开设置核对"
         reply.put_nowait(response)
 
     async def new_tab(self, message: dict[str, Any], reply: asyncio.Queue[dict[str, Any]]) -> None:
@@ -837,7 +871,10 @@ def create_app(
     if design_ready():
         app.mount("/vendor/design", StaticFiles(directory=design_dir()), name="design")
 
-    # 只公开这两项品牌资源，不将整个静态目录或工作区暴露为可浏览目录。
+    # 版本放在路径中，ES 模块的相对 import 也会取同一版。仅挂载前端资源子目录。
+    assets = STATIC / "assets"
+    app.mount("/assets/{revision}", StaticFiles(directory=assets), name="workbench-assets")
+
     @app.get("/logo.svg", include_in_schema=False)
     async def logo() -> Response:
         return FileResponse(STATIC / "logo.svg", media_type="image/svg+xml")
@@ -847,18 +884,26 @@ def create_app(
         return FileResponse(STATIC / "app-icon.ico", media_type="image/x-icon")
 
     @app.api_route("/", methods=["GET", "HEAD"])
-    async def index() -> Response:
-        # HEAD仅返回静态文件版本元信息，供前端轮询；不读取或重启Session。
-        # GET继续返回完整页面，原Host校验、缓存策略和安全响应头保持。
-        return FileResponse(
-            STATIC / "index.html",
-            headers={
-                "Cache-Control": "no-store",
-                "Content-Security-Policy": csp,
-                "Referrer-Policy": "no-referrer",
-                "X-Content-Type-Options": "nosniff",
-            },
-        )
+    def index(request: Request) -> Response:
+        # HTML 或 JS 变化需要重建页面；CSS 单独计版，执行中的会话也能更新样式。
+        shell = STATIC / "index.html"
+        code, code_time = _asset_revision([shell, *sorted((assets / "js").glob("*.js"))])
+        style, style_time = _asset_revision(sorted((assets / "styles").glob("*.css")))
+        # 独立前端使用相对路径，工作台托管时给入口及其相对导入加上版本。
+        page = shell.read_bytes().replace(b'src="assets/js/', f'src="/assets/{code}/js/'.encode())
+        page = page.replace(b'href="assets/styles/', f'href="/assets/{style}/styles/'.encode())
+        headers = {
+            "Cache-Control": "no-store",
+            "Content-Security-Policy": csp,
+            "Referrer-Policy": "no-referrer",
+            "X-Content-Type-Options": "nosniff",
+            "ETag": f'"{code}-{style}"',
+            "Last-Modified": formatdate(max(code_time, style_time), usegmt=True),
+            "X-Workbench-Code": code,
+            "X-Workbench-Style": style,
+            "Content-Length": str(len(page)),
+        }
+        return Response(page if request.method == "GET" else b"", media_type="text/html", headers=headers)
 
     @app.get("/background", include_in_schema=False)
     async def background_page() -> Response:
@@ -1006,7 +1051,29 @@ async def serve(
                 print("未找到可自动打开的浏览器，请手动访问上方地址")
                 return
 
-            # 浏览器使用独立进程，标准输入输出不接入当前终端。
+            if command[:3] == [sys.executable, "-m", "mo_harness.interfaces.web.desktop"]:
+                # 原生窗口进程与这次工作台一一对应。关窗或启动失败都要让服务正常收尾。
+                try:
+                    window = await asyncio.create_subprocess_exec(
+                        *command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW,
+                    )
+                    try:
+                        code = await window.wait()
+                        if code:
+                            raise RuntimeError(f"桌面窗口异常退出（{code}）")
+                    finally:
+                        # 服务先退出时也回收这次启动的桌面窗口。
+                        if window.returncode is None:
+                            error = await processes.taskkill_tree(window)
+                            if error and window.returncode is None:
+                                raise RuntimeError(error)
+                            await window.wait()
+                finally:
+                    server.should_exit = True
+                return
+
+            # 外部浏览器可能把页面交给已有进程，因此其启动器退出不能作为关窗信号。
             subprocess.Popen(  # noqa: S603
                 command,
                 stdin=subprocess.DEVNULL,
@@ -1018,7 +1085,8 @@ async def serve(
         opener = asyncio.create_task(show())
         async def stop_opener() -> None:
             opener.cancel()
-            await asyncio.gather(opener, return_exceptions=True)
+            with contextlib.suppress(asyncio.CancelledError):
+                await opener
         async with processes.cleanup_on_exit(stop_opener, lambda: app.state.panel.shutdown(close_sessions=True)):
             await server.serve()
         return

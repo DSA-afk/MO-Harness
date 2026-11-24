@@ -167,11 +167,12 @@ class Printer:
             self.line(format_todos(event.todos))
 
         elif isinstance(event, ev.UsageUpdated):
+            cached = "未知" if event.cached_tokens is None else f"{event.cached_tokens:,}"
             self.line(
                 self.paint(
                     DIM,
                     f"[上下文 {event.context_fraction:.1%} | 输入 {event.prompt_tokens:,} "
-                    f"输出 {event.completion_tokens:,} 缓存 {event.cached_tokens:,}]",
+                    f"输出 {event.completion_tokens:,} 缓存 {cached}]",
                 )
             )
 

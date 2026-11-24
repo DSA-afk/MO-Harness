@@ -25,6 +25,10 @@ class FileCheckpointError(ExecutionStoreError):
     """文件保障失败；必须停止，不能包装成已确认的工具结果。"""
 
 
+class _WriteSizeRefused(OSError):
+    """写前已确定超限，内置 Write／Edit 可以返回明确的工具错误。"""
+
+
 def _digest(data: bytes | None) -> str | None:
     # None 表示原文件不存在；空文件仍有自己的 SHA-256。
     return None if data is None else hashlib.sha256(data).hexdigest()
@@ -49,7 +53,9 @@ def _path(raw: str, permissions: Permissions) -> Path:
     return target
 
 
-def _read(path: Path, permissions: Permissions) -> bytes | None:
+def _read(
+    path: Path, permissions: Permissions, *, size_error: type[Exception] = FileCheckpointError,
+) -> bytes | None:
     _path(str(path), permissions)
     try:
         info = path.stat()
@@ -58,11 +64,11 @@ def _read(path: Path, permissions: Permissions) -> bytes | None:
     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
         raise FileCheckpointError("本批只支持没有硬链接的普通文件")
     if info.st_size > MAX_FILE_BYTES:
-        raise FileCheckpointError("文件超过 8 MiB，受控写入或回退已停止")
+        raise size_error("文件超过 8 MiB，受控写入或回退已停止")
     with path.open("rb") as handle:
         data = handle.read(MAX_FILE_BYTES + 1)
     if len(data) > MAX_FILE_BYTES:
-        raise FileCheckpointError("读取期间文件超过 8 MiB")
+        raise size_error("读取期间文件超过 8 MiB")
     return data
 
 
@@ -75,7 +81,12 @@ def verify_json_artifact(
     connection, task_id: str, attempt_id: str, relative_path: str,
     permissions: Permissions | None,
 ) -> dict:
+    return verify_artifact(connection, task_id, attempt_id, {"kind": "json", "path": relative_path}, permissions)
+
+
+def verify_artifact(connection, task_id, attempt_id, check, permissions) -> dict:
     """核对本次执行已确认的文件写入，返回可入库的验收证据。"""
+    relative_path = check["path"]
     evidence = {"path": relative_path, "passed": False}
     if permissions is None:
         return {**evidence, "reason": "缺少后台会话权限"}
@@ -91,7 +102,15 @@ def verify_json_artifact(
     # 先核对最新文件事实再读内容，避免读取无本次写入凭证的同名旧文件。
     row = connection.execute(
         """
-        SELECT f.written_hash, f.state, i.invocation_id, i.task_id,
+        WITH RECURSIVE parent_attempts(id) AS (
+            SELECT ?
+            UNION
+            SELECT json_extract(e.payload_json, '$.parent_attempt_id')
+            FROM task_events e JOIN parent_attempts a ON e.attempt_id = a.id
+            WHERE e.task_id = ? AND e.event_type IN ('background_review_resumed','background_continued')
+        )
+        SELECT i.attempt_id IN (SELECT id FROM parent_attempts) AS in_this_turn,
+               f.written_hash, f.state, i.invocation_id, i.task_id,
                i.attempt_id, i.status, r.is_error
         FROM file_checkpoints f
         JOIN tool_invocations i USING (invocation_id)
@@ -100,12 +119,12 @@ def verify_json_artifact(
         WHERE f.path = ?
         ORDER BY f.seq DESC LIMIT 1
         """,
-        (str(path),),
+        (attempt_id, task_id, str(path)),
     ).fetchone()
     if (
         row is None
         or row["task_id"] != task_id
-        or row["attempt_id"] != attempt_id
+        or not row["in_this_turn"]
         or row["state"] != "written"
         or row["status"] != "succeeded"
         or row["is_error"] != 0
@@ -121,10 +140,21 @@ def verify_json_artifact(
     digest = _digest(data)
     if digest != row["written_hash"]:
         return {**evidence, "reason": "产物内容与确认写入的内容不一致"}
-    try:
-        json.loads(data.decode("utf-8"), parse_constant=_reject_artifact_constant)
-    except (ValueError, RecursionError):
-        return {**evidence, "reason": "产物不是可解析的 UTF-8 JSON"}
+    # 存在性、编码、内容与哈希验证使用同一次读取的字节，不把原文复制到验收事件。
+    if check["kind"] == "json":
+        try:
+            parsed = json.loads(data.decode("utf-8"), parse_constant=_reject_artifact_constant)
+        except (ValueError, RecursionError):
+            return {**evidence, "reason": "产物不是可解析的 UTF-8 JSON"}
+        if check.get("fields") and (not isinstance(parsed, dict) or not set(check["fields"]).issubset(parsed)):
+            return {**evidence, "reason": "JSON 产物缺少必需字段"}
+    elif check["kind"] == "text":
+        try:
+            content = data.decode("utf-8")
+        except UnicodeDecodeError:
+            return {**evidence, "reason": "产物不是 UTF-8 文本"}
+        if check.get("contains", "") not in content:
+            return {**evidence, "reason": "文本缺少声明内容"}
 
     # 只持久化引用和摘要，文件正文及解析出的值留在验收进程内。
     return {
@@ -241,7 +271,8 @@ def file_writer(execution: ExecutionStore, running: ToolInvocation, permissions:
                 or task.status.value not in {"queued", "running"}
             ):
                 raise FileCheckpointError("文件写入的调用、权限或任务条件已经变化")
-            before = _read(target, permissions)
+            # 仅首读时的超限可以直接拒绝；准备快照后的复读仍须保留核对事实。
+            before = _read(target, permissions, size_error=_WriteSizeRefused)
             if source_text is not None:
                 # Edit 的替换基于刚读取的文本；快照不能悄悄绑定另一版源内容。
                 current_text = (
@@ -253,7 +284,7 @@ def file_writer(execution: ExecutionStore, running: ToolInvocation, permissions:
             # 与原 write_text(newline=None) 的 UTF-8／平台换行行为保持一致。
             after = text.replace("\n", os.linesep).encode("utf-8")
             if len(after) > MAX_FILE_BYTES:
-                raise FileCheckpointError("写后内容超过 8 MiB")
+                raise _WriteSizeRefused("拟写内容超过 8 MiB，未写入")
             if not create_parents and not target.parent.is_dir():
                 raise FileCheckpointError("编辑目标的父目录不存在")
             with execution.database.transaction() as connection:
@@ -295,6 +326,9 @@ def file_writer(execution: ExecutionStore, running: ToolInvocation, permissions:
                 if changed.rowcount != 1:
                     raise FileCheckpointError("写后身份提交条件已变化")
                 _event(connection, running, "file_checkpoint_written")
+        except _WriteSizeRefused:
+            # 此时尚未登记快照或修改文件，交还内置工具按普通失败返回并落库。
+            raise
         except Exception as error:
             # 包括文件／SQLite 失败：不返回虚假 ToolResult，不自动重跑或回退。
             raise FileCheckpointError(

@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 784" role="img" aria-labelledby="title desc">
+  <title id="title">两个后台 review 并发，B 先返回</title>
+  <desc id="desc">A 和 B 在两个进程并发，共用根预算。B 先完成时父任务继续等待，A 完成后父轮按 A、B 的原顺序接回两个结果。</desc>
+  <defs><marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 9 5 0 10Z" fill="#435b66"/></marker>
+    <style>text{font:17px "Microsoft YaHei UI","Microsoft YaHei",sans-serif;fill:#163246}.title{font-size:32px;font-weight:bold}.heading{font-size:21px;font-weight:bold}.note{fill:#455e68}.shared rect{fill:#eff3f6;stroke:#bac9d3}.a rect{fill:#edf6ff;stroke:#7ca7c9}.b rect{fill:#e9f6ef;stroke:#6ba48d}.arrow{stroke:#435b66;stroke-width:2;fill:none;marker-end:url(#arrow)}</style>
+  </defs>
+  <rect width="980" height="784" fill="#fbfcfa"/>
+  <text class="title" x="32" y="53">两个后台 review 如何汇合</text>
+  <text class="note" x="32" y="85">受控实测：同一份凭单，两项复核；发出顺序 A、B，返回顺序 B、A。</text>
+  <path class="arrow" d="M490 178v21"/><path class="arrow" d="M490 276v23H253v25"/><path class="arrow" d="M490 299h237v25"/>
+  <path class="arrow" d="M727 403v33"/><path class="arrow" d="M253 403v132"/>
+  <path class="arrow" d="M253 617v26h237v23"/><path d="M727 518v125H490" fill="none" stroke-dasharray="5 5" stroke="#679280" stroke-width="2"/>
+  <text class="note" x="743" y="566">B 的结果已落库</text>
+  <g class="shared"><rect x="32" y="112" width="916" height="66" rx="10"/><text class="heading" x="46" y="141">t0–t1　父 Worker 读到「R-7316，48 箱」</text><text x="46" y="167">父模型在同一条回复中交出两个 review：A 核对凭单号，B 核对数量。</text></g>
+  <g class="shared"><rect x="32" y="204" width="916" height="72" rx="10"/><text class="heading" x="46" y="233">t2　父 Worker 顺序授权、写入两个 Fork 快照，然后让槽</text><text x="46" y="259">父任务进入 waiting_children。Supervisor 用两个独立进程执行 A 和 B。</text></g>
+  <g class="a"><rect x="32" y="329" width="442" height="74" rx="10"/><text class="heading" x="46" y="358">t3　子 Worker A 占用槽 0</text><text x="46" y="384">从共享账本预留额度，等待模型核对凭单号。</text></g>
+  <g class="b"><rect x="506" y="329" width="442" height="74" rx="10"/><text class="heading" x="520" y="358">t3　子 Worker B 占用槽 1</text><text x="520" y="384">从同一账本预留额度，等待模型核对数量。</text></g>
+  <g class="b"><rect x="506" y="442" width="442" height="76" rx="10"/><text class="heading" x="520" y="471">t4　B 先返回「48 箱」</text><text x="520" y="497">保存 B 的真实结果并关闭槽 1，父任务继续等待。</text></g>
+  <g class="a"><rect x="32" y="541" width="442" height="76" rx="10"/><text class="heading" x="46" y="570">t5　A 再返回「R-7316」</text><text x="46" y="596">保存 A 的真实结果并关闭槽 0，两个结果均已确认。</text></g>
+  <g class="shared"><rect x="32" y="671" width="916" height="80" rx="10"/><text class="heading" x="46" y="700">t6　只唤醒一次，恢复父 Worker</text><text x="46" y="726">父轮按调用顺序接回 A → R-7316、B → 48 箱，再向父模型发出一次汇总请求。</text></g>
+</svg>

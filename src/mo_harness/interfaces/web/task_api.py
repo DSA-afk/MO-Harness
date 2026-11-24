@@ -16,16 +16,20 @@ from pydantic import BaseModel, ConfigDict, Field
 from mo_harness.config import ConfigError
 from mo_harness.runtime.background_config import capture_runtime
 from mo_harness.storage.database import Database, DatabaseError
-from mo_harness.storage.event_store import EventStoreError
+from mo_harness.storage.event_store import EventStoreError, load_event_page
 from mo_harness.storage.task_store import TaskStoreError
 from mo_harness.storage.worker_store import (
     answer_human_approval,
     list_human_approvals,
+    load_pending_approvals,
     request_cancel,
 )
-from mo_harness.tasks.models import ContractError, TaskState
+from mo_harness.tasks.models import ContractError, TaskEvent, TaskState
 from mo_harness.tasks.service import TaskService
 from mo_harness.tasks.supervisor import start
+from mo_harness.tasks.control import checkpoint_action, control_task
+from mo_harness.storage.execution_store import ExecutionStoreError
+from mo_harness.storage.jsonl_io import JsonlWriteError
 
 
 class Payload(BaseModel):
@@ -38,6 +42,8 @@ class Submission(Payload):
     request_key: str = Field(min_length=1)
     # 可选的用户声明路径，提交接口只传递条件。
     json_artifact_path: str | None = None
+    allow_child_artifacts: bool = False
+    acceptance_spec: dict | None = None
 
 
 class Limits(Payload):
@@ -49,6 +55,11 @@ class Limits(Payload):
 
 class Cancellation(Payload):
     request_key: str = Field(min_length=1)
+
+
+class Control(Cancellation):
+    version: int = Field(ge=1)
+    note: str = Field(default="", max_length=2000)
 
 
 class ApprovalAnswer(Payload):
@@ -68,6 +79,25 @@ def task_view(task: TaskState) -> dict:
     }
 
 
+def event_page(rows: tuple[TaskEvent, ...], after_seq: int) -> dict:
+    # 空页沿用传入游标；按数据库顺序逐条交付，不跳过尚未展示的事件。
+    return {
+        "events": [
+            {
+                "event_id": event.event_id,
+                "task_id": event.task_id,
+                "seq": event.seq,
+                "attempt_id": event.attempt_id,
+                "event_type": event.event_type,
+                "occurred_at": event.occurred_at.isoformat(),
+                "payload": event.payload.as_dict(),
+            }
+            for event in rows
+        ],
+        "next_after_seq": rows[-1].seq if rows else after_seq,
+    }
+
+
 @contextmanager
 def api_errors():
     # 只翻译本入口涉及的错误；存储事务仍由原实现回滚和提交。
@@ -75,7 +105,7 @@ def api_errors():
         yield
     except (ConfigError, ContractError) as error:
         raise HTTPException(400, str(error)) from error
-    except TaskStoreError as error:
+    except (TaskStoreError, ExecutionStoreError, JsonlWriteError, TimeoutError) as error:
         raise HTTPException(409, str(error)) from error
     except (DatabaseError, EventStoreError, sqlite3.Error, OSError) as error:
         # 不把底层文件路径或数据库异常正文返回客户端。
@@ -169,6 +199,8 @@ def background_router(
                 body.goal,
                 request_key=body.request_key,
                 json_artifact_path=body.json_artifact_path,
+                allow_child_artifacts=body.allow_child_artifacts,
+                acceptance_spec=body.acceptance_spec,
             )
             # 重试沿用原请求键；相同键不同正文由原存储返回冲突。
             response.status_code = 201 if submitted.created else 200
@@ -177,10 +209,63 @@ def background_router(
                 "task": task_view(submitted.task),
             }
 
+    @router.get("/tasks")
+    def task_list(offset: int = Query(default=0, ge=0)):
+        # 仅列出工作台当前目录和模型下登记的根任务。调用者通过分页读取较早记录。
+        with api_errors(), database.read() as connection:
+            rows = connection.execute(
+                "SELECT t.task_id,t.session_id,t.goal,t.status,t.version "
+                "FROM tasks t JOIN background_sessions b USING(session_id) "
+                "WHERE t.parent_task_id IS NULL AND json_extract(b.runtime_json,'$.cwd')=? "
+                "AND json_extract(b.runtime_json,'$.model_id')=? ORDER BY t.created_at DESC,t.task_id "
+                "LIMIT 51 OFFSET ?", (str(cwd.resolve()), model_id, offset),
+            ).fetchall()
+            return {"tasks": [dict(row) for row in rows[:50]], "more": len(rows) > 50}
+
+    @router.get(task_path + "/artifacts")
+    def artifacts(session_id: str, task_id: str):
+        with api_errors(), service.task_view(session_id, task_id) as (connection, _):
+            rows = connection.execute(
+                "SELECT f.invocation_id,f.state,f.written_hash AS sha256,f.size_bytes "
+                "FROM file_checkpoints f JOIN tool_invocations i USING(invocation_id) "
+                "WHERE i.task_id=? ORDER BY f.seq DESC", (task_id,),
+            ).fetchall()
+            return {"artifacts": [dict(row) for row in rows]}
+
+    @router.post(task_path + "/rewinds/{invocation_id}/preview")
+    def preview(session_id: str, task_id: str, invocation_id: str, body: Payload):
+        with api_errors():
+            return checkpoint_action(database, session_id, task_id, invocation_id)
+
+    @router.post(task_path + "/rewinds/{invocation_id}")
+    def rewind(session_id: str, task_id: str, invocation_id: str, body: Payload):
+        with api_errors():
+            return checkpoint_action(database, session_id, task_id, invocation_id, restore=True)
+
     @router.get(task_path)
     def status(session_id: str, task_id: str):
         with api_errors():
             return task_view(service.get_task(session_id, task_id))
+
+    @router.get(task_path + "/snapshot")
+    def snapshot(session_id: str, task_id: str, after_seq: int = Query(default=0, ge=0)):
+        with api_errors():
+            # 终态和最终事件在同一次轮询中可见；事务只覆盖这一页的数据库读取。
+            with service.task_view(session_id, task_id) as (connection, task):
+                rows = load_event_page(connection, task_id, after_seq=after_seq)
+                pending = load_pending_approvals(connection, task_id)
+                children = connection.execute(
+                    "SELECT task_id,parent_task_id,status FROM tasks WHERE root_task_id=? "
+                    "AND parent_task_id IS NOT NULL ORDER BY created_at,task_id", (task_id,),
+                ).fetchall()
+                last = connection.execute(
+                    "SELECT event_type FROM task_events WHERE task_id=? AND event_type IN "
+                    "('background_paused_before_claim','background_paused_at_boundary','background_turn_finished') "
+                    "ORDER BY seq DESC LIMIT 1", (task_id,),
+                ).fetchone()
+            return {"task": task_view(task), "approvals": pending, "children": [dict(c) for c in children],
+                    "resumable": bool(task.status.value == "paused" and last and last[0] != "background_turn_finished"),
+                    **event_page(rows, after_seq)}
 
     @router.post(task_path + "/start", status_code=202)
     def launch(session_id: str, task_id: str, body: Limits):
@@ -206,22 +291,7 @@ def background_router(
             rows = service.read_events(
                 session_id, task_id, after_seq=after_seq,
             )
-            return {
-                "task_id": task_id,
-                "events": [
-                    {
-                        "event_id": event.event_id,
-                        "task_id": event.task_id,
-                        "seq": event.seq,
-                        "attempt_id": event.attempt_id,
-                        "event_type": event.event_type,
-                        "occurred_at": event.occurred_at.isoformat(),
-                        "payload": event.payload.as_dict(),
-                    }
-                    for event in rows
-                ],
-                "next_after_seq": rows[-1].seq if rows else after_seq,
-            }
+            return {"task_id": task_id, **event_page(rows, after_seq)}
 
     @router.post(task_path + "/cancel", status_code=202)
     def cancel(session_id: str, task_id: str, body: Cancellation):
@@ -231,6 +301,12 @@ def background_router(
                 database, session_id, task_id, body.request_key,
                 source="background_web",
             )
+
+    @router.post(task_path + "/control/{action}")
+    def control(session_id: str, task_id: str, action: str, body: Control):
+        with api_errors():
+            return control_task(database, session_id, task_id, action, body.request_key,
+                                body.version, body.note, source="background_web")
 
     @router.get(task_path + "/approvals")
     def approvals(session_id: str, task_id: str):

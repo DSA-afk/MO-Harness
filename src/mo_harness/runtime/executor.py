@@ -17,7 +17,7 @@ from mo_harness.security.hooks import HookEngine, HookOutcome
 from mo_harness.security.permissions import Decision, Permissions
 from mo_harness.storage.execution_store import ExecutionStore, ExecutionStoreError
 from mo_harness.storage.task_store import TaskStore, VersionConflict
-from mo_harness.tasks.managed_agent import ManagedReviewTask
+from mo_harness.tasks.managed_agent import ChildArtifactWrite, ManagedReviewTask
 from mo_harness.tasks.models import (
     ContractError,
     InvocationStatus,
@@ -412,7 +412,7 @@ async def run_tool_call(
     # 仅接入真实内置实现；同名自定义工具不冒充受控文件能力。
     # replace 保留共享的 read_files 等集合，调用绑定不写回 Session.tool_ctx。
     call_ctx = tool_ctx
-    if type(tool) in (Write, Edit):
+    if type(tool) in (Write, Edit, ChildArtifactWrite):
         call_ctx = replace(tool_ctx, file_writer=file_writer(execution, running, permissions))
 
     try:

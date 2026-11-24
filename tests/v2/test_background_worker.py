@@ -8,6 +8,7 @@ import pytest
 
 from mo_harness.runtime import loop
 from mo_harness.config import CONTEXT_WINDOW
+from mo_harness.runtime import file_checkpoints as checkpoints
 from mo_harness.runtime.background_config import capture_runtime
 from mo_harness.storage.database import Database
 from mo_harness.storage.worker_store import (
@@ -15,6 +16,7 @@ from mo_harness.storage.worker_store import (
 )
 from mo_harness.tasks import worker
 from mo_harness.tasks.service import TaskService
+from tests.v2.test_file_checkpoints import FileProvider
 
 
 @pytest.fixture
@@ -36,7 +38,10 @@ def prepared(tmp_path, monkeypatch):
     monkeypatch.setenv("MO_WORKER_FIXTURE_KEY", "fixture-only")
     # 仅屏蔽无关的 Skill／命令发现；保留真实 Session、工具与 Worker 装配。
     def make_session(**kwargs):
-        return loop.Session(skills={}, commands={}, system_prompt="受控后台验证", **kwargs)
+        for key, default in (("skills", {}), ("commands", {}), ("system_prompt", "受控后台验证")):
+            if kwargs.get(key) is None:
+                kwargs[key] = default
+        return loop.Session(**kwargs)
 
     monkeypatch.setattr(worker, "Session", make_session)
     def prepare(permission_mode="acceptEdits"):
@@ -68,7 +73,8 @@ class WriteThenAnswer:
     async def stream(self, spec, system, messages, tools):
         self.requests += 1
         names = {tool["name"] for tool in tools}
-        assert not names.intersection({"Bash", "Judge", "Task"})
+        assert "Task" in names
+        assert not names.intersection({"Bash", "Judge"})
         if self.requests == 1:
             delta = {"tool_calls": [{"index": 0, "id": "write-result", "function": {
                 "name": "Write", "arguments": json.dumps({
@@ -107,6 +113,63 @@ def test_worker_runs_real_session_and_persists_paused_turn(prepared, monkeypatch
     events = service.read_events(registered.session_id, task.task_id)
     assert events[-1].event_type == "background_turn_finished"
     assert service.get_task(registered.session_id, task.task_id).status.value == "paused"
+
+
+def test_size_refusals_finish_managed_calls_and_release_slot(prepared, monkeypatch, tmp_path):
+    database, service, _, task, args = prepared()
+    full = b"x" * (checkpoints.MAX_FILE_BYTES - 1) + b"!"
+    over = full + b"!"
+    (tmp_path / "over.txt").write_bytes(over)
+    (tmp_path / "full.txt").write_bytes(full)
+    # 第一笔覆盖的原文件已超限；第二笔 Edit 只增加一个字节就会超过上限。
+    provider = FileProvider([
+        ("Read", {"file_path": "over.txt"}),
+        ("Write", {"file_path": "over.txt", "content": "short"}),
+        ("Read", {"file_path": "full.txt"}),
+        ("Edit", {"file_path": "full.txt", "old_string": "!", "new_string": "!!"}),
+    ])
+    monkeypatch.setattr(worker, "OpenAICompatProvider", lambda _: provider)
+    result = asyncio.run(worker.run_one(database, args))
+    assert result["task_status"] == "paused" and result["reason"] == "done"
+    assert (tmp_path / "over.txt").read_bytes() == over
+    assert (tmp_path / "full.txt").read_bytes() == full
+    errors = [block for block in provider.requests[1][-1].blocks() if block.get("is_error")]
+    assert [block["tool_use_id"] for block in errors] == ["file-1", "file-3"]
+    assert all("8 MiB" in block["content"] for block in errors)
+    with database.read() as connection:
+        calls = connection.execute(
+            "SELECT i.tool_name, i.status, r.is_error FROM tool_invocations i "
+            "JOIN tool_results r USING(invocation_id) "
+            "WHERE i.task_id = ? AND i.tool_name IN ('Edit', 'Write') ORDER BY i.tool_name",
+            (task.task_id,),
+        ).fetchall()
+        assert [tuple(row) for row in calls] == [("Edit", "failed", 1), ("Write", "failed", 1)]
+        assert connection.execute("SELECT count(*) FROM file_checkpoints").fetchone()[0] == 0
+    # 通过实际领取确认同一个库的下一任务能继续。
+    other = service.submit(args.session, "后续任务", request_key="next").task
+    owner = WorkerOwner.claim(database, args.session, other.task_id, 3, 3 * CONTEXT_WINDOW, 30)
+    assert owner.task_id == other.task_id
+
+
+def test_size_change_after_prepared_keeps_review_slot(prepared, monkeypatch, tmp_path):
+    database, _, _, _, args = prepared()
+    provider = FileProvider([("Write", {"file_path": "result.txt", "content": "short"})])
+    monkeypatch.setattr(worker, "OpenAICompatProvider", lambda _: provider)
+    replace = checkpoints._replace
+
+    def grow_then_replace(path, expected, data, permissions):
+        # 快照事务已经提交；模拟另一写入方在替换前创建超限文件。
+        with path.open("xb") as handle:
+            handle.truncate(checkpoints.MAX_FILE_BYTES + 1)
+        return replace(path, expected, data, permissions)
+
+    monkeypatch.setattr(checkpoints, "_replace", grow_then_replace)
+    assert asyncio.run(worker.run_one(database, args))["task_status"] == "needs_review"
+    with database.read() as connection:
+        assert connection.execute("SELECT state FROM file_checkpoints").fetchone()[0] == "prepared"
+        assert connection.execute("SELECT status FROM tool_invocations").fetchone()[0] == "running"
+        assert connection.execute("SELECT finished_at FROM background_runs").fetchone()[0] is None
+    assert (tmp_path / "result.txt").stat().st_size == checkpoints.MAX_FILE_BYTES + 1
 
 
 def test_lost_owner_rolls_back_transaction_and_refuses_transcript(prepared, tmp_path):

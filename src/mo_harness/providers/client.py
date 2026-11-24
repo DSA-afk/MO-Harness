@@ -19,9 +19,12 @@ from mo_harness.core.streaming import parse_sse_line
 class ProviderError(Exception):
     """端点拒绝或中断了请求。``status`` 为 HTTP 状态码（如有）。"""
 
-    def __init__(self, message: str, status: int | None = None) -> None:
+    def __init__(self, message: str, status: int | None = None, *,
+                 transient: bool = False, retry_after: str | None = None) -> None:
         super().__init__(message)
         self.status = status
+        self.transient = transient or status in (408, 429, 500, 502, 503, 504)
+        self.retry_after = retry_after
 
 
 class Provider(Protocol):
@@ -86,16 +89,31 @@ class OpenAICompatProvider:
                     raise ProviderError(
                         f"{spec.id}: HTTP {response.status_code}: {detail.replace(key, '<key>')}",
                         response.status_code,
+                        retry_after=response.headers.get("Retry-After"),
                     )
+                finished = False
                 async for line in response.aiter_lines():
+                    # 正常结束标记或明确的 finish_reason 才确认完整响应。半截 JSON
+                    # 即使碰巧能解析成完整工具参数，也不能被当作一个已完成的调用。
+                    if line.startswith("data:") and line[5:].strip() == "[DONE]":
+                        finished = True
+                        break
                     try:
                         chunk = parse_sse_line(line)
                     except json.JSONDecodeError as exc:
                         raise ProviderError(f"{spec.id}：无法解析流式响应行：{exc}") from exc
                     if chunk is not None:
+                        if not isinstance(chunk, dict) or "error" in chunk:
+                            raise ProviderError(f"{spec.id}：端点返回无效或错误的流式响应")
+                        if any(c.get("finish_reason") for c in chunk.get("choices") or []):
+                            finished = True
                         yield chunk
+                if not finished:
+                    raise ProviderError(f"{spec.id}：流在完成标记前中断", transient=True)
         except httpx.HTTPError as exc:
-            raise ProviderError(f"{spec.id}: {type(exc).__name__}: {exc}") from exc
+            raise ProviderError(f"{spec.id}: {type(exc).__name__}: {exc}",
+                                transient=isinstance(exc, (httpx.NetworkError, httpx.TimeoutException,
+                                                           httpx.RemoteProtocolError))) from exc
 
 
 

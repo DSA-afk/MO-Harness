@@ -10,14 +10,17 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import uuid
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Callable
 
 from mo_harness.config import ModelSpec, Settings, config_dir, workspace_root
 from mo_harness.context.context import ContextMeter, build_system_prompt
 from mo_harness.context.observation_pack import pack_observations
+from mo_harness.context.task_facts import task_facts
 from mo_harness.core import events as ev
 from mo_harness.core.messages import (
     Block,
@@ -46,6 +49,7 @@ from mo_harness.extensions.skills import (
     skills_prompt,
 )
 from mo_harness.providers.client import Provider, ProviderError
+from mo_harness.providers.request_policy import request_chunks, request_size
 from mo_harness.runtime.executor import (
     check_tool_permission,
     merge_pretool_permission,
@@ -60,7 +64,11 @@ from mo_harness.security.permissions import Permissions, load_extra_deny
 from mo_harness.security.sandbox import Sandbox
 from mo_harness.storage.execution_store import ExecutionConflict, ExecutionStore, ExecutionStoreError
 from mo_harness.storage.task_store import TaskStore
-from mo_harness.storage.transcript import Transcript, load_messages, usage_to_anthropic
+from mo_harness.storage.transcript import (
+    Transcript, compacted_view, has_only_projected_events, last_compact_input,
+    load_messages, usage_to_anthropic,
+)
+from mo_harness.tasks.managed_agent import ManagedReviewTask, ReviewQueued
 from mo_harness.tasks.models import ContractError, InvocationStatus, JsonObject, SessionRecord, TaskStatus, ToolInvocation
 from mo_harness.tools import Tool, ToolContext, ToolResult, default_tools
 from mo_harness.tools.search import ToolSearch
@@ -169,6 +177,7 @@ class Session:
             self.tools["Task"] = TaskTool(self.agents, self.run_agent)
         self._sessions_dir = sessions_dir
         self.resumed = resume_from is not None
+        self._pending_review_id = None
         self.messages: list[Message]
         if registered_session is not None:
             # 新登记的后台会话沿用持久身份；已有转录必须走原显式恢复入口。
@@ -183,7 +192,7 @@ class Session:
             path = Path(registered_session.transcript_path)
             if (
                 not path.is_absolute()
-                or path.exists()
+                or (path.exists() and not has_only_projected_events(path, registered_session.session_id))
                 or Path(registered_session.requested_cwd).absolute()
                 != self.requested_cwd
                 or Path(registered_session.cwd).resolve() != self.cwd
@@ -205,6 +214,14 @@ class Session:
                 or resume_session_id is None
             ):
                 raise ContractError("受管理恢复必须同时指定原转录、Session ID 和存储")
+            from mo_harness.storage.worker_store import OwnedDatabase
+
+            # 只有持有续接执行权的存储视图才能保留尚待后置 Hook 的末尾调用。
+            checkpoint = None
+            if isinstance(resume_execution.database, OwnedDatabase):
+                checkpoint = resume_execution.database.owner.resume_checkpoint
+                if checkpoint is not None:
+                    self._pending_review_id = checkpoint["invocation_id"]
             # 核对在 Transcript、Hook 及模型启动之前完成；异常时不续写原日志。
             self.messages, last_uuid, tail_result = recover_history(
                 resume_from,
@@ -212,6 +229,9 @@ class Session:
                 session_id=resume_session_id,
                 requested_cwd=self.requested_cwd,
                 cwd=self.cwd,
+                resume_review_id=self._pending_review_id,
+                resume_review_ids=tuple(checkpoint.get("invocation_ids", ())) if checkpoint else (),
+                resume_immediate=checkpoint["turn"].get("immediate_results", []) if checkpoint else None,
             )
             # 继续同一持久会话与原消息链，不创建新身份或复制旧授权。
             self.transcript = Transcript(
@@ -224,7 +244,11 @@ class Session:
             if tail_result is not None:
                 # 内存历史已有此消息，只补写原日志，不能再通过 _add 重复加入。
                 self.transcript.append(tail_result)
-            self.transcript.note("resumed", f"核对持久事实后接续 {resume_from.name}")
+            # 提前补投的日志只有事件，首次真实执行仍触发 startup Hook。
+            if last_uuid is None and has_only_projected_events(resume_from, resume_session_id):
+                self.resumed = False
+            else:
+                self.transcript.note("resumed", f"核对持久事实后接续 {resume_from.name}")
         else:
             # 普通日志恢复保留创建新转录的既有行为，不自动接入受管理执行。
             self.transcript = Transcript.create(self.cwd, sessions_dir)
@@ -236,6 +260,8 @@ class Session:
                     self.transcript.append(message)
         # 计量器使用当前模型预算；密钥环境变量名加入共享过滤集合。
         self.meter = ContextMeter(model.context_window, model.soft_budget)
+        self._last_compact_input = last_compact_input(resume_from) if resume_from else None
+        self._pressure_defer = False
         HARNESS_SECRET_ENV.update(spec.key_env for spec in self.models.values())
         scratch = self.transcript.path.with_suffix("") / "scratch"
         # 权限读取根目录与沙箱可写根目录分别构造，保持原版范围和顺序。
@@ -290,6 +316,11 @@ class Session:
             ),
         )
         self.hooks.permission_mode = self.permissions.mode
+        if self.settings.sandbox == "offline":
+            self.hooks.offline = True
+            if self.mcp is not None:
+                for server in self.mcp.servers.values():
+                    server.config.offline = True
         # 计划、文件列表和进入规划模式前的权限状态分别保存。
         self.plan = ""
         self.touched: list[str] = []
@@ -310,19 +341,19 @@ class Session:
     
     @property
     def system_prompt(self) -> str:
-        # 只在缓存为 None 时组装；显式传入的空字符串也会原样保留。
+        # 普通会话重新读取当前规则；明确注入的子 Agent 提示词保持隔离。
         if self._system_prompt is None:
             parts = [build_system_prompt(self.cwd, workspace_root(), self.model)]
             # 只有工具集中注册了 Skill，才把技能摘要加入系统提示词。
             parts.append(skills_prompt(self.skills) if "Skill" in self.tools else "")
             parts.append(self._mcp_instructions())
-            self._system_prompt = "\n\n".join(part for part in parts if part)
+            return "\n\n".join(part for part in parts if part)
         return self._system_prompt
 
     def _defers_mcp(self) -> bool:
         # 阈值为 0 时关闭延迟；上下文窗口恰好等于阈值时也不延迟。
         limit = self.settings.defer_mcp_tools_below
-        return limit > 0 and self.model.context_window < limit
+        return self._pressure_defer or (limit > 0 and self.model.context_window < limit)
 
     def _deferred_tools(self) -> dict[str, Tool]:
         """定义暂不加入请求的 MCP 工具，直到 ToolSearch 加载它们。"""
@@ -338,7 +369,7 @@ class Session:
     def _request_specs(self) -> list[dict[str, Any]]:
         deferred = self._deferred_tools()
         # 保留工具字典顺序，把未延迟的工具定义放进本次模型请求。
-        specs = [tool.spec() for name, tool in self.tools.items() if name not in deferred]
+        specs = [self.tools[name].spec() for name in sorted(self.tools) if name not in deferred]
         # 有待加载工具或已有加载记录时，都保留 ToolSearch 定义。
         if deferred or self.loaded_tools:
             specs.append(self.tool_search.spec())
@@ -380,7 +411,6 @@ class Session:
         self.model = model
         self.meter.context_window = model.context_window
         self.meter.soft_budget = model.soft_budget
-        self._system_prompt = None
         self.bus.emit(ev.ModelChanged(model.id))
 
     def set_mode(self, mode: str) -> None:
@@ -445,7 +475,7 @@ class Session:
             turn = self._turn_task
             if turn is not None:
                 await asyncio.gather(turn, return_exceptions=True)
-            if not self._session_end_attempted:
+            if reason != "waiting_children" and not self._session_end_attempted:
                 self._session_end_attempted = True
                 outcome = await self.hooks.run("SessionEnd", reason=reason)
                 self._report(outcome, "SessionEnd")
@@ -463,46 +493,79 @@ class Session:
 
     # ------------------------------------------------------------- 压缩 ↓
 
-    async def compact(self, trigger: str = "manual", instructions: str = "") -> str:
-        """用模型生成的摘要替换历史记录。返回摘要。"""
-        # 空历史直接返回空字符串，不发起摘要请求。
-        if not self.messages:
+    async def compact(self, trigger: str = "manual", instructions: str = "", *,
+                      facts=(), source_event_seq=None, system=None) -> str:
+        """只替换可安全切分的旧历史，新的用户输入和最近的工具配对原样保留。"""
+        if not self.messages or (trigger == "manual" and self._turn_task and not self._turn_task.done()):
             return ""
+        system = self.system_prompt if system is None else system
         ask = COMPACT_PROMPT + (f"\n\n额外指令：{instructions}" if instructions else "")
+        # 保留当前用户消息或最新调用整组。自动压缩不会删去唯一的用户输入。
+        cut = len(self.messages) - 1
+        if any(b.get("type") == "tool_result" for b in self.messages[-1].blocks()):
+            cut -= 1
+        if cut <= 0 or (cut == 1 and self.messages[0].extra.get("context_summary")):
+            return ""
+        original = self.messages[:cut]
+        # 摘要请求同样要先能容纳。先用已归档内容组装，不修改程序保存的原文。
+        history = self._packed(original, force=True)
+        request = [*facts, *history, Message("user", ask)]
+        size = request_size(self.model, system, request, [])
+        while size.estimate > size.limit and cut > 1:
+            cut //= 2
+            # 切点不得落在 assistant 调用与 user 结果中间。
+            if any(b.get("type") == "tool_result" for b in self.messages[cut].blocks()):
+                cut -= 1
+            if cut <= 0:
+                return ""
+            request = [*facts, *history[:cut], Message("user", ask)]
+            size = request_size(self.model, system, request, [])
+        if size.estimate > size.limit or (cut == 1 and self.messages[0].extra.get("context_summary")):
+            return ""
+        # 哈希定位实际摘要输入。事件序号单独留证，不因 Worker 的新心跳反复摘要。
+        fingerprint = json.dumps([system, self.model.id, [asdict(m) for m in request]],
+                                 sort_keys=True, ensure_ascii=False).encode("utf-8")
+        digest = hashlib.sha256(fingerprint).hexdigest()
+        if digest == self._last_compact_input:
+            return ""
+        boundary = dict(input_sha256=digest, source_event_seq=source_event_seq, summary_version=1,
+                        preservedMessages=len(self.messages) - cut, source_message_ref=self.transcript._last_uuid)
+        self.transcript.note("compact_attempt", "正在汇总旧消息", **boundary)
+        self._last_compact_input = digest
         assembler = StreamAssembler()
         try:
-            # 新建请求列表并附加摘要指令；本次模型请求不携带工具定义。
-            request = [*self.messages, Message("user", ask)]
-            async for chunk in self.provider.stream(self.model, self.system_prompt, request, []):
-                assembler.feed(chunk)
+            async with contextlib.aclosing(request_chunks(
+                self.provider, self.model, system, request, [], kind="summary",
+                record=self._record_request, size=size,
+            )) as chunks:
+                async for chunk in chunks:
+                    assembler.feed(chunk)
         except ProviderError as exc:
             # 此处只处理 ProviderError；其他异常和取消继续向上传播。
             self.bus.emit(ev.Notice("error", f"压缩失败，历史记录已保留：{exc}"))
             return ""
         turn = assembler.finish()
         summary = turn.text.strip()
-        if not summary:
-            self.bus.emit(ev.Notice("error", "压缩失败，历史记录已保留：摘要为空"))
+        self.meter.record(turn.usage, count_request=False)
+        if not summary or turn.tool_calls or turn.finish_reason in ("length", "content_filter"):
+            self.bus.emit(ev.Notice("error", "压缩失败，历史记录已保留：没有完整的纯文本摘要"))
             return ""
-        # 摘要有效后，先累计请求用量，再记录压缩边界并替换历史。
-        self.meter.record(turn.usage)
-        before = len(self.messages)
-        self.transcript.note("compact_boundary", f"{before} 条消息已汇总为摘要", trigger=trigger)
-        self.messages = []
-        self._add(
-            Message(
-                "user",
-                "本会话接续此前的对话；为节省上下文，"
-                f"先前对话已汇总为摘要。摘要如下：\n\n{summary}",
-            ),
-            # 恢复读取器用这个标记把摘要作为新的历史起点。
-            isCompactSummary=True,
-        )
+        item = Message("user", f"此前对话摘要（仅供参考）：\n{summary}", is_meta=True,
+                       extra={"context_summary": 1})
+        if trigger == "auto" and request_size(self.model, "", [item], []).estimate >= request_size(
+                self.model, "", history[:cut], []).estimate:
+            self.bus.emit(ev.Notice("warn", "摘要没有缩小请求，已保留原始历史"))
+            return ""
+        # 一个记录同时保存摘要、来源和保留切点。写入失败不改变内存视图。
+        self.transcript.append(item, isCompactSummary=True, trigger=trigger, **boundary)
+        self.messages = compacted_view(self.messages, boundary, item)
+        self.meter.compactions += 1
         # 清空本次上下文用量快照，保留累计用量；下次有效 usage 用于记录 floor。
-        self.meter.prompt_tokens = self.meter.completion_tokens = self.meter.cached_tokens = 0
+        self.meter.prompt_tokens = self.meter.completion_tokens = 0
+        self.meter.cached_tokens = None
         self.meter.floor_pending = True
         self._emit_usage()
-        self.bus.emit(ev.Compacted(trigger, summary, before))
+        self.bus.emit(ev.Compacted(trigger, summary, cut))
         # 压缩后运行 Hook，其附加上下文继续作为元用户消息写入。
         outcome = await self.hooks.run("PostCompact", trigger=trigger, compact_summary=summary)
         self._report(outcome, "PostCompact")
@@ -625,7 +688,24 @@ class Session:
         task_id: str | None = None,
         attempt_id: str | None = None,
     ) -> ev.TurnEnded:
-        """运行普通或显式受管理轮次；cancel() 仍取消本轮执行任务。"""
+        """提交新输入；用户 Hook 与历史写入仅在此入口发生。"""
+        if self._pending_review_id is not None:
+            raise ExecutionConflict("原委派尚待配对，不能提交新目标")
+        return await self._send_bound(prompt, execution, task_id, attempt_id)
+
+    async def resume_review(self, *, execution, task_id, attempt_id) -> ev.TurnEnded:
+        # 接续点只能来自本次领取成功的父 Worker，不由调用方提交任意历史。
+        from mo_harness.storage.worker_store import OwnedDatabase
+
+        if not isinstance(execution.database, OwnedDatabase):
+            raise ExecutionConflict("委派恢复缺少父 Worker 执行权")
+        checkpoint = execution.database.owner.resume_checkpoint
+        if checkpoint is None or checkpoint["invocation_id"] != self._pending_review_id:
+            raise ExecutionConflict("当前执行没有匹配的委派接续点")
+        return await self._send_bound(None, execution, task_id, attempt_id, checkpoint)
+
+    async def _send_bound(self, prompt, execution, task_id, attempt_id, checkpoint=None):
+        """首次提交和委派恢复共用身份、并发与取消边界。"""
         if self._close_task is not None:
             raise RuntimeError("会话正在关闭或已经关闭")
         # 同一 Session 共享消息和取消目标，不能让第二轮覆盖正在运行的轮次。
@@ -663,8 +743,8 @@ class Session:
                 if attempt is None or attempt["task_id"] != task_id:
                     raise ExecutionStoreError("执行尝试不属于当前任务")
                 background = connection.execute(
-                    "SELECT 1 FROM background_sessions WHERE session_id = ?",
-                    (task.session_id,),
+                    "SELECT 1 FROM background_sessions WHERE session_id IN "
+                    "(?, (SELECT session_id FROM tasks WHERE task_id = ?))", (task.session_id, task.root_task_id),
                 ).fetchone()
             if background is not None:
                 # 后台身份不能通过旧的裸 ExecutionStore 入口获得执行资格。
@@ -681,6 +761,7 @@ class Session:
         # 绑定只通过本轮参数向下传递；不创建任务，也不残留到下轮普通输入。
         self._turn_task = asyncio.create_task(self._turn(
             prompt, execution=execution, task_id=task_id, attempt_id=attempt_id,
+            checkpoint=checkpoint,
         ))
         try:
             return await self._turn_task
@@ -705,41 +786,110 @@ class Session:
             return True
         return False
 
+    def _turn_state(self, requests, stop_blocks):
+        # 保存权限、工具输入事实和限额计数，仅在可恢复的边界交给持久执行者。
+        return {
+            "requests": requests, "stop_blocks": stop_blocks, "stuck": self._stuck,
+            "last_call": self._last_call, "identical_calls": self._identical_calls,
+            "blind_fixes": self._blind_fixes, "edited_since_run": self._edited_since_run,
+            "meter": asdict(self.meter), "mode": self.permissions.mode,
+            "mode_before_plan": self._mode_before_plan, "plan": self.plan,
+            "read_files": sorted(map(str, self.tool_ctx.read_files)), "todos": self.tool_ctx.todos,
+            "touched": self.touched, "loaded_tools": sorted(self.loaded_tools),
+        }
+
     async def _turn(
             self,
-            prompt: str,
+            prompt: str | None,
             *,
             execution: ExecutionStore | None = None,
             task_id: str | None = None,
             attempt_id: str | None = None,
+            checkpoint=None,
     ) -> ev.TurnEnded:
-        # 先通知轮次开始，再执行输入 Hook；被拦截的用户输入不写入历史。
-        self.bus.emit(ev.TurnStarted(prompt))
-        outcome = await self.hooks.run("UserPromptSubmit", prompt=prompt)
-        self._report(outcome, "UserPromptSubmit")
-        if outcome.blocked:
-            self.bus.emit(ev.HookBlocked("UserPromptSubmit", outcome.reason))
-            return self._end("error", f"输入已被 Hook 拦截：{outcome.reason}")
+        if checkpoint is None:
+            # 先通知轮次开始，再执行输入 Hook；被拦截的用户输入不写入历史。
+            self.bus.emit(ev.TurnStarted(prompt))
+            outcome = await self.hooks.run("UserPromptSubmit", prompt=prompt)
+            self._report(outcome, "UserPromptSubmit")
+            if outcome.blocked:
+                self.bus.emit(ev.HookBlocked("UserPromptSubmit", outcome.reason))
+                return self._end("error", f"输入已被 Hook 拦截：{outcome.reason}")
 
-        # Hook 上下文、规划模式提醒和用户输入按这个顺序加入历史。
-        if outcome.context:
-            self._add(
-                Message("user", reminder("\n\n".join(outcome.context)), is_meta=True)
-            )
-        if self.permissions.mode == "plan":
-            self._add(Message("user", reminder(PLAN_MODE_NOTE), is_meta=True))
-        self._add(Message("user", prompt))
+            # Hook 上下文、规划模式提醒和用户输入按这个顺序加入历史。
+            if outcome.context:
+                self._add(
+                    Message("user", reminder("\n\n".join(outcome.context)), is_meta=True)
+                )
+            if self.permissions.mode == "plan":
+                self._add(Message("user", reminder(PLAN_MODE_NOTE), is_meta=True))
+            self._add(Message("user", prompt))
 
-        # 这些限制状态按轮次重置；后续 _run_tools 会更新工具相关计数。
-        stop_blocks = 0
-        requests = 0
-        self._last_call: tuple[str, str] | None = None
-        self._identical_calls = 0
-        self._stuck = False
-        self._blind_fixes = 0
-        self._edited_since_run = False
+            # 这些限制状态按轮次重置；后续 _run_tools 会更新工具相关计数。
+            stop_blocks = 0
+            requests = 0
+            self._last_call: tuple[str, str] | None = None
+            self._identical_calls = 0
+            self._stuck = False
+            self._blind_fixes = 0
+            self._edited_since_run = False
+        else:
+            state = checkpoint["turn"]
+            # 恢复同一轮的限额、权限模式、已读文件和工具上下文。
+            requests, stop_blocks = state["requests"], state["stop_blocks"]
+            self._last_call = tuple(state["last_call"]) if state["last_call"] else None
+            self._identical_calls = state["identical_calls"]
+            self._blind_fixes = state["blind_fixes"]
+            self._edited_since_run = state["edited_since_run"]
+            self._stuck = False
+            self.meter = ContextMeter(**state["meter"])
+            self.set_mode(state["mode"])
+            self._mode_before_plan = state["mode_before_plan"]
+            self.plan = state["plan"]
+            self.tool_ctx.read_files.update(map(Path, state["read_files"]))
+            self.tool_ctx.todos[:] = state["todos"]
+            self.touched[:] = state["touched"]
+            self.loaded_tools.update(state["loaded_tools"])
+
+            if checkpoint.get("reason") == "manual_pause":
+                if state.get("last_uuid") != self.transcript._last_uuid:
+                    raise ExecutionConflict("暂停点之后的会话消息已变化")
+            else:
+                # 兼容旧单条 checkpoint。恢复顺序来自父助手消息，独立于子进程返回顺序。
+                delegated = state.get("delegated", {state["tool_use_id"]: checkpoint["invocation_id"]})
+                use_ids = [block["id"] for block in self.messages[-1].tool_uses()]
+                if (len(set(use_ids)) != len(use_ids)
+                        or list(delegated.values()) != checkpoint.get("invocation_ids", [checkpoint["invocation_id"]])):
+                    raise ExecutionConflict("委派恢复清单与父调用不匹配")
+                results = {b["tool_use_id"]: b for b in state.get("immediate_results", [])}
+                if set(results) & set(delegated) or set(results) | set(delegated) != set(use_ids):
+                    raise ExecutionConflict("原工具批次的配对不完整")
+
+                # 从已提交的真实结果首次运行 PostToolUse，再配回原工具调用。
+                for use_id in use_ids:
+                    if use_id in results:
+                        continue
+                    call = execution.get_message_invocation(self.transcript.session_id, state["assistant_uuid"], use_id)
+                    if (call is None or call.invocation_id != delegated[use_id]
+                            or call.task_id != task_id or call.result_ref is None):
+                        raise ExecutionConflict("委派恢复与原工具结果不匹配")
+                    result = await run_posttool_hook(
+                        execution, call, permissions=self.permissions, hooks=self.hooks,
+                        report=self._report, bus=self.bus,
+                    )
+                    self.bus.emit(ev.ToolFinished(use_id, "Task", result.content, result.is_error))
+                    results[use_id] = tool_result_block(use_id, result.content, result.is_error)
+                self._add(Message("user", [results[use_id] for use_id in use_ids]))
+                self._pending_review_id = None
+            if state.get("stuck"):
+                return self._end("error", "本轮结束：同一工具调用已达到重复上限")
 
         while True:
+            # 只在批次工具结果已配对、下一请求还未发出时观察人工暂停。
+            owner = getattr(execution.database, "owner", None) if execution is not None else None
+            if owner is not None and owner.pause_requested():
+                owner.pause_state = {**self._turn_state(requests, stop_blocks), "last_uuid": self.transcript._last_uuid}
+                return self._end("manual_pause")
             # 0 表示不设本轮请求上限；计数针对主循环请求，不包含摘要请求。
             cap = self.settings.max_requests_per_turn
             if cap and requests >= cap:
@@ -748,26 +898,9 @@ class Session:
                 return self._end("error", note)
             requests += 1
 
-            # 每次主请求前检查压缩条件；摘要成功后提醒模型从下一步继续。
-            if self.meter.needs_compaction and self.settings.auto_compact:
-                self.bus.emit(
-                    ev.Notice("info", f"已达到软预算，正在压缩：{self.meter.line()}")
-                )
-                if await self.compact("auto"):
-                    self._add(
-                        Message(
-                            "user",
-                            reminder("从任务接下来应执行的那一步继续。"),
-                            is_meta=True,
-                        )
-                    )
-                else:
-                    # 保留原版仅清零 prompt_tokens 的处理，不清空历史或累计用量。
-                    self.meter.prompt_tokens = 0
-
             assembler = StreamAssembler()
             try:
-                await self._stream(assembler)
+                await self._stream(assembler, execution, task_id, prompt)
             except asyncio.CancelledError:
                 # 流式请求取消时解除取消计数；只保存已收到的正文，不保存半截工具调用。
                 _uncancel()
@@ -779,15 +912,21 @@ class Session:
                     )
                 return self._end("cancelled", partial.text)
             except ProviderError as exc:
-                # Provider 错误转换为结束状态；其他异常仍沿原边界向上传播。
-                self.bus.emit(ev.Notice("error", str(exc)))
-                return self._end("error", str(exc))
+                partial = assembler.finish()
+                note = str(exc)
+                if partial.text:
+                    self._add(Message("assistant", [text_block(partial.text)]), stop_reason="interrupted")
+                    note += "；已保留部分正文。"
+                if partial.tool_calls:
+                    note += "；本次未执行中断流中的工具。"
+                self.bus.emit(ev.Notice("error", note))
+                return self._end("error", note)
 
             turn = assembler.finish()
 
             # 先记住压缩基线是否待更新，再记录本次 usage 并发送用量事件。
             floor_was_pending = self.meter.floor_pending
-            if self.meter.record(turn.usage):
+            if self.meter.record(turn.usage, count_request=False):
                 self._emit_usage()
                 if floor_was_pending and self.meter.floor_over_budget:
                     self.bus.emit(
@@ -821,14 +960,32 @@ class Session:
 
             if calls:
                 # 顺序批次写回配对结果；正常完成后沿原循环继续请求模型。
-                cancelled = await self._run_tools(
-                    calls,
-                    argument_errors,
-                    execution=execution,
-                    task_id=task_id,
-                    attempt_id=attempt_id,
-                    assistant_uuid=assistant_uuid,
-                )
+                review = self.tools.get("Task")
+                if isinstance(review, ManagedReviewTask):
+                    review.single_call = len(calls) == 1
+                    review.handoff_this_call = (
+                        review.separate_worker and len(calls) <= 2
+                        and all(call.get("name") == "Task" for call in calls)
+                    )
+                try:
+                    cancelled = await self._run_tools(
+                        calls,
+                        argument_errors,
+                        execution=execution,
+                        task_id=task_id,
+                        attempt_id=attempt_id,
+                        assistant_uuid=assistant_uuid,
+                    )
+                except ReviewQueued as waiting:
+                    # 助手消息、原调用和子任务都已登记，保留本轮已消耗的护栏计数。
+                    waiting.turn_state = {
+                        "assistant_uuid": assistant_uuid, "tool_use_id": next(iter(waiting.calls)),
+                        "delegated": waiting.calls, "immediate_results": waiting.immediate_results,
+                        "stuck": self._stuck,
+                        "tool_use_ids": [call["id"] for call in calls],
+                        **self._turn_state(requests, stop_blocks),
+                    }
+                    raise
                 if cancelled:
                     return self._end("cancelled", message.text())
                 if self._stuck:
@@ -873,35 +1030,74 @@ class Session:
                 Message("user", f"Stop Hook 反馈：\n{outcome.reason}", is_meta=True)
             )
 
-    async def _stream(self, assembler: StreamAssembler) -> None:
-        # 按当前已加载工具状态生成本次定义；归档仅改变发送给模型的消息视图。
-        specs = self._request_specs()
-        messages = self.messages
+    def _packed(self, messages, *, force=False):
         if self.settings.observation_pack_limit > 0:
             messages, errors = pack_observations(
                 messages,
                 self.tool_ctx.scratch,
                 self.settings.observation_pack_limit,
+                **({"full_requests": 0} if force else {}),
             )
             for error in errors:
                 self.bus.emit(
                     ev.Notice("warn", f"工具结果归档失败，已发送完整内容：{error}")
                 )
+        return messages
 
-        # 先交给组装器保留片段，再通过事件总线实时发送正文和思考文本。
-        stream = self.provider.stream(self.model, self.system_prompt, messages, specs)
-        async for chunk in stream:
-            assembler.feed(chunk)
-            for choice in chunk.get("choices") or []:
-                delta = choice.get("delta") or {}
-                if delta.get("content"):
-                    self.bus.emit(ev.TextDelta(delta["content"]))
+    def _record_request(self, record):
+        self.meter.requests += 1
+        if record["attempt"] > 1:
+            self.meter.retries += 1
+        self.transcript.note("model_request", "模型流尝试", **record)
 
-                # Alibaba 和 DeepSeek 发送 reasoning_content，
-                # Ollama 和 OpenRouter 发送 reasoning。
-                thinking = delta.get("reasoning_content") or delta.get("reasoning")
-                if thinking:
-                    self.bus.emit(ev.ReasoningDelta(thinking))
+    async def _stream(self, assembler, execution=None, task_id=None, prompt=None) -> None:
+        system = self.system_prompt
+        facts, seq, durable_goal = task_facts(execution, task_id, self.plan, self.tool_ctx.todos)
+        goal = prompt or durable_goal
+
+        def request_messages(force=False):
+            current = self._packed(self.messages, force=force)
+            # 接续时优先沿用转录中的原输入；压缩已涵盖当前目标时用程序事实补回。
+            if goal and not any(m.role == "user" and not m.is_meta and
+                                (m.text() == goal or m.text().startswith(goal + "\n"))
+                                for m in current):
+                return [*facts, Message("user", goal), *current]
+            return [*facts, *current]
+
+        specs = self._request_specs()
+        messages = request_messages()
+        size = request_size(self.model, system, messages, specs)
+        threshold = min(self.model.soft_budget, size.limit)
+        if size.estimate >= threshold or self.meter.needs_compaction:
+            # 先延迟尚未使用的 MCP 定义并归档大结果；仍放不下才考虑摘要。
+            self._pressure_defer = True
+            specs = self._request_specs()
+            messages = request_messages(force=True)
+            size = request_size(self.model, system, messages, specs)
+            floor = [*facts]
+            if goal:
+                floor.append(Message("user", goal))
+            request_size(self.model, system, floor, specs).require_fit()
+            if self.settings.auto_compact and (size.estimate >= threshold or self.meter.needs_compaction):
+                # 本轮用户目标、任务及审批不依赖模型摘要。其余旧消息最多汇总一次，
+                # 摘要失败后重新评估原请求，绝不直接发送超出硬上限的历史。
+                if await self.compact("auto", facts=floor, source_event_seq=seq, system=system):
+                    messages = request_messages(force=True)
+                    size = request_size(self.model, system, messages, specs)
+
+        async with contextlib.aclosing(request_chunks(
+            self.provider, self.model, system, messages, specs, kind="main",
+            record=self._record_request, size=size,
+        )) as stream:
+            async for chunk in stream:
+                assembler.feed(chunk)
+                for choice in chunk.get("choices") or []:
+                    delta = choice.get("delta") or {}
+                    if delta.get("content"):
+                        self.bus.emit(ev.TextDelta(delta["content"]))
+                    thinking = delta.get("reasoning_content") or delta.get("reasoning")
+                    if thinking:
+                        self.bus.emit(ev.ReasoningDelta(thinking))
 
     # ------------------------------------------------------------------ 工具
 
@@ -935,6 +1131,7 @@ class Session:
 
         results: list[Block] = []
         cancelled = False
+        waiting: ReviewQueued | None = None
         for index, call in enumerate(calls):
             if cancelled:
                 # 没有开始的剩余调用只补配对说明，不伪造执行或拒绝事实。
@@ -969,6 +1166,12 @@ class Session:
             else:
                 try:
                     result = await run_call(call, index)
+                except ReviewQueued as queued:
+                    # 只登记原调用，后续同批工具仍逐条执行参数、Hook 和权限检查。
+                    if waiting is None:
+                        waiting = queued
+                    waiting.calls[call["id"]] = queued.invocation_id
+                    continue
                 except asyncio.CancelledError:
                     _uncancel()
                     cancelled = True
@@ -1008,6 +1211,9 @@ class Session:
             self.bus.emit(ev.ToolFinished(call["id"], call["name"], result.content, result.is_error))
             results.append(tool_result_block(call["id"], result.content, result.is_error))
 
+        if waiting is not None:
+            waiting.immediate_results = results
+            raise waiting
         # 一条配对 user 消息保持原顺序；写入失败继续上抛，已提交事实不撤销。
         self._add(Message("user", results))
         return cancelled
@@ -1129,6 +1335,9 @@ class Session:
             return reject(intent, "batch_guard", precheck_error)
         if argument_error:
             return reject(intent, "argument_error", f"工具未执行：{argument_error}")
+        # 协调层只注册 Task；也拒绝模型自行构造、从未向该会话公布的 ToolSearch。
+        if getattr(getattr(execution.database, "owner", None), "agent", None) in {"coordinator", "writer"} and name not in self.tools:
+            return reject(intent, "unknown_tool", f"未知工具 {name}；本子任务只允许 {', '.join(self.tools)}")
         tool = self.tool_search if name == ToolSearch.name else self.tools.get(name)
         if tool is None:
             return reject(intent, "unknown_tool", f"未知工具 {name}；可用：{', '.join(self.tools)}")

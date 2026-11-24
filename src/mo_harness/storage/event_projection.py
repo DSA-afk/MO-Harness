@@ -11,7 +11,7 @@ from typing import Any
 
 from mo_harness.storage.database import Database
 from mo_harness.storage.event_store import EventStore, OutboxItem
-from mo_harness.storage.jsonl_io import append_jsonl
+from mo_harness.storage.jsonl_io import append_jsonl_batch
 
 
 class ProjectionError(RuntimeError):
@@ -26,15 +26,6 @@ class EventProjection:
     def _entry(self, item: OutboxItem) -> dict[str, Any]:
         event = item.event
 
-        with self.database.read() as connection:
-            task = connection.execute(
-                "SELECT session_id FROM tasks WHERE task_id = ?",
-                (event.task_id,),
-            ).fetchone()
-            if task is None:
-                raise ProjectionError("投递事件所属任务不存在")
-            session_id = task["session_id"]
-
         # system 记录不会进入 load_messages 恢复的模型消息历史，
         # 也不伪装成 user／assistant 消息或工具结果。
         return {
@@ -44,7 +35,7 @@ class EventProjection:
             "timestamp": event.occurred_at.isoformat(
                 timespec="microseconds",
             ).replace("+00:00", "Z"),
-            "sessionId": session_id,
+            "sessionId": item.session_id,
             "event_id": event.event_id,
             "task_event": {
                 "task_id": event.task_id,
@@ -57,27 +48,23 @@ class EventProjection:
             },
         }
 
-    def _deliver(self, item: OutboxItem) -> bool:
-        event_id = item.event.event_id
+    def _deliver(self, page: tuple[OutboxItem, ...]) -> int:
+        # 每页来自同一任务的一次有序查询；失败时最早未确认事件仍可重试。
+        first = page[0]
+        event_id = first.event.event_id
 
         try:
-            path = Path(item.transcript_path)
+            path = Path(first.transcript_path)
             if not path.is_absolute():
                 raise ProjectionError("持久投递目标必须使用绝对路径")
 
-            entry = self._entry(item)
-
-            # 查询连接已经退出；文件扫描、等待和同步不占数据库事务。
-            # 完整记录已存在时只核对并同步，不重复追加。
-            append_jsonl(
-                path,
-                entry,
-                identity=("event_id", event_id),
-            )
+            # 查询连接已经退出；按顺序核验已有前缀，再一次写入并同步剩余记录。
+            entries = tuple(self._entry(item) for item in page)
+            append_jsonl_batch(path, entries, identity_key="event_id")
 
             # 文件完成同步之后才登记成功。
             # 这里失败时，下次仍按稳定身份核对日志，不重跑业务操作。
-            return self.events.mark_delivered(event_id)
+            return self.events.mark_delivered_batch(tuple(item.event.event_id for item in page))
 
         except Exception as error:
             try:
@@ -93,7 +80,7 @@ class EventProjection:
                 )
 
             raise ProjectionError(
-                f"任务事件投递未确认：{event_id}"
+                f"任务事件投递未确认，页首事件：{event_id}"
             ) from error
 
     def project_batch(self, *, limit: int = 100) -> int:
@@ -102,7 +89,7 @@ class EventProjection:
 
         # 每个任务只取最早待投递事件；不同任务不要求全局 seq。
         for item in self.events.list_pending(limit=limit):
-            confirmed += int(self._deliver(item))
+            confirmed += self._deliver((item,))
 
         return confirmed
 
@@ -119,7 +106,5 @@ class EventProjection:
             if not pending:
                 return confirmed
 
-            # 数据库查询已结束，逐条按任务 seq 投递并确认。
-            # 目标位置之后新增的事件不影响本次同步边界。
-            for item in pending:
-                confirmed += int(self._deliver(item))
+            # 同一目标位置内每页只扫描和同步一次；后续新增事件仍留待下次。
+            confirmed += self._deliver(pending)

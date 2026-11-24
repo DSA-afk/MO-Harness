@@ -142,34 +142,27 @@ def html_to_text(html: str, base_url: str) -> tuple[str, str]:
 
 
 
-async def private_address(host: str) -> bool:
-    """主机本身或解析结果属于回环、私有等受限地址时返回 True。"""
+async def _addresses(host: str):
+    """一次解析产生本跳可连接的实际地址；无法解析时拒绝请求。"""
     try:
-        # IP 字面量直接判断，保留对 IPv6 方括号的处理。
-        addresses = [ipaddress.ip_address(host.strip("[]"))]
+        return [ipaddress.ip_address(host.strip("[]"))]
     except ValueError:
-        try:
-            # 域名通过事件循环解析；任一地址受限即视为受限。
-            infos = await asyncio.get_running_loop().getaddrinfo(
-                host, None, type=socket.SOCK_STREAM
-            )
-        except OSError:
-            # 保留原版边界：解析失败交给后续 HTTP 请求报告。
-            return False
-        addresses = [
-            ipaddress.ip_address(info[4][0].split("%")[0])
-            for info in infos
-        ]
+        infos = await asyncio.get_running_loop().getaddrinfo(host, None, type=socket.SOCK_STREAM)
+        return [ipaddress.ip_address(info[4][0].split("%")[0]) for info in infos]
 
-    return any(
-        a.is_private
-        or a.is_loopback
-        or a.is_link_local
-        or a.is_reserved
-        or a.is_unspecified
-        for a in addresses
-    )
 
+def _public(address):
+    mapped = getattr(address, "ipv4_mapped", None)
+    actual = mapped or address
+    return actual.is_global and not actual.is_multicast and not actual.is_reserved
+
+
+async def private_address(host: str) -> bool:
+    try:
+        answers = await _addresses(host)
+    except (OSError, ValueError):
+        return True
+    return not answers or not all(_public(a) for a in answers)
 
 
 class WebFetch(Tool):
@@ -206,52 +199,45 @@ class WebFetch(Tool):
         if "://" not in url:
             url = "https://" + url
 
-        async with httpx.AsyncClient(
-            transport=self.transport,
-            headers={"User-Agent": USER_AGENT},
-            timeout=FETCH_TIMEOUT,
-        ) as client:
-            try:
-                # 手动处理重定向，使每一跳都重新经过地址检查。
-                for _ in range(MAX_REDIRECTS + 1):
-                    parts = urlsplit(url)
-                    if parts.scheme not in ("http", "https") or not parts.hostname:
+        try:
+            for _ in range(MAX_REDIRECTS + 1):
+                parts = urlsplit(url)
+                if parts.scheme not in ("http", "https") or not parts.hostname:
+                    return ToolResult(f"不是 http(s) URL：{url}", True)
+                origin = httpx.URL(url)
+                if origin.userinfo:
+                    return ToolResult("获取失败：URL 不能携带认证信息", True)
+                destination = origin
+                extensions = {}
+                if not self.allow_private:
+                    # 使用 HTTP 客户端解析的同一主机，同时固定 TCP 地址、Host 和 TLS 名称。
+                    host = origin.raw_host.decode("ascii")
+                    answers = await _addresses(host)
+                    if not answers or not all(_public(a) for a in answers):
                         return ToolResult(
-                            f"不是 http(s) URL：{url}",
-                            True,
+                            f"已拒绝：{host} 是本地或私有地址"
+                            "（可通过 settings.toml 中的 web_allow_private 解除限制）", True,
                         )
-
-                    if not self.allow_private and await private_address(parts.hostname):
-                        return ToolResult(
-                            f"已拒绝：{parts.hostname} 是本地或私有地址"
-                            "（可通过 settings.toml 中的 web_allow_private 解除限制）",
-                            True,
-                        )
-
-                    async with client.stream("GET", url) as response:
-                        if response.is_redirect and response.headers.get("location"):
-                            url = urljoin(url, response.headers["location"])
-                            continue
-
-                        # 以流读取响应，超过字节上限后停止，并只渲染上限内内容。
-                        body = bytearray()
-                        async for piece in response.aiter_bytes():
-                            body.extend(piece)
-                            if len(body) > MAX_BYTES:
-                                break
-
-                        return self._render(url, response, bytes(body[:MAX_BYTES]), ctx)
-
-                return ToolResult(
-                    f"重定向超过 {MAX_REDIRECTS} 次，最后地址：{url}",
-                    True,
-                )
-            except httpx.HTTPError as exc:
-                # 仅转换原版约定的 HTTP 异常；其他异常和取消继续传播。
-                return ToolResult(
-                    f"获取失败：{type(exc).__name__}: {exc}",
-                    True,
-                )
+                    destination = origin.copy_with(host=str(answers[0]))
+                    extensions["sni_hostname"] = host
+                # 每跳独立连接，避免同 IP 不同域名共享 TLS、Cookie 或代理解析。
+                async with httpx.AsyncClient(
+                    transport=self.transport, trust_env=False, timeout=FETCH_TIMEOUT,
+                    headers={"User-Agent": USER_AGENT, "Host": origin.netloc.decode("ascii")},
+                ) as client, client.stream("GET", destination, extensions=extensions) as response:
+                    if response.is_redirect and response.headers.get("location"):
+                        url = urljoin(str(origin), response.headers["location"])
+                        continue
+                    body = bytearray()
+                    async for piece in response.aiter_bytes():
+                        remaining = MAX_BYTES - len(body)
+                        body.extend(piece[:remaining])
+                        if len(piece) > remaining:
+                            break
+                    return self._render(url, response, bytes(body), ctx)
+            return ToolResult(f"重定向超过 {MAX_REDIRECTS} 次，最后地址：{url}", True)
+        except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError) as exc:
+            return ToolResult(f"获取失败：{type(exc).__name__}: {exc}", True)
 
     def _render(
         self,
@@ -334,7 +320,8 @@ class WebSearch(Tool):
             transport=self.transport,
             headers={"User-Agent": USER_AGENT},
             timeout=FETCH_TIMEOUT,
-            follow_redirects=True,
+            follow_redirects=False,  # 搜索凭证和查询只发送到固定后端。
+            trust_env=False,
         ) as client:
             try:
                 # 有密钥使用 Brave，否则使用 DuckDuckGo；不增加失败切换后端。

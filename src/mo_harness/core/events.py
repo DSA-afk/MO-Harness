@@ -77,7 +77,7 @@ class Notice(Event):
 class UsageUpdated(Event):
     prompt_tokens: int
     completion_tokens: int
-    cached_tokens: int
+    cached_tokens: int | None
     context_window: int
     soft_budget: int
 

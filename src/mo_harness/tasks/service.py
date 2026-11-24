@@ -2,12 +2,19 @@
 
 from __future__ import annotations
 
+import json
+import logging
+import sqlite3
 import uuid
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 
 from mo_harness.storage.database import Database
-from mo_harness.storage.event_store import EventStore
+from mo_harness.storage.event_projection import EventProjection, ProjectionError
+from mo_harness.storage.event_store import EventStore, load_event_page, validate_event_page
+from mo_harness.storage.managed_child_store import MAX_REVIEW_DEPTH
+from mo_harness.tasks.acceptance import normalize_spec
 from mo_harness.storage.task_store import (
     TaskStore, TaskStoreError, TaskSubmission,
 )
@@ -77,20 +84,24 @@ class TaskService:
 
     def get_profile(self, session_id: str) -> JsonObject:
         """读取已绑定身份，不重新采集当前配置来覆盖原提交。"""
-        session = self.tasks.get_session(session_id)
-        with self.database.read() as connection:
-            row = connection.execute(
-                "SELECT runtime_json FROM background_sessions WHERE session_id = ?",
-                (session_id,),
-            ).fetchone()
-        if session is None or row is None:
+        with self.tasks.session_view(session_id) as (connection, session):
+            return self._read_profile(connection, session)
+
+    def _read_profile(self, connection: sqlite3.Connection, session: SessionRecord | None) -> JsonObject:
+        if session is None:
+            raise TaskStoreError("后台会话不存在")
+        row = connection.execute(
+            "SELECT runtime_json FROM background_sessions WHERE session_id = ?",
+            (session.session_id,),
+        ).fetchone()
+        if row is None:
             raise TaskStoreError("后台会话不存在")
         profile = JsonObject(row["runtime_json"])
         values = _profile_paths(profile)
         expected_path = (
             Path(values["sessions_root"])
             / values["project_slug"]
-            / f"{session_id}.jsonl"
+            / f"{session.session_id}.jsonl"
         )
         if (
             profile.sha256 != session.config_version
@@ -108,11 +119,18 @@ class TaskService:
         *,
         request_key: str,
         json_artifact_path: str | None = None,
+        review_sources: tuple[str, ...] = (),
+        max_depth: int | None = None,
+        allow_child_artifacts: bool = False,
+        acceptance_spec: dict | None = None,
     ) -> TaskSubmission:
         # 后台命令强制使用请求键；有意再次执行由调用方换新键。
         if not isinstance(request_key, str) or not request_key.strip():
             raise ContractError("后台提交必须指定非空请求键")
 
+        if json_artifact_path is not None and acceptance_spec is not None:
+            raise ContractError("单 JSON 路径和多项验收条件只能选择一种")
+        normalized = normalize_spec(acceptance_spec) if acceptance_spec is not None else None
         if json_artifact_path is not None:
             # 两种分隔符统一写入提交事件。实际目录及链接边界由 Worker 复查。
             raw = json_artifact_path.strip().replace("\\", "/")
@@ -127,18 +145,36 @@ class TaskService:
                 raise ContractError("请输入工作区内的相对 .json 文件路径")
             json_artifact_path = path.as_posix()
 
+        if max_depth is not None and (type(max_depth) is not int or not 0 <= max_depth <= MAX_REVIEW_DEPTH):
+            raise ContractError(f"后台最大委派深度须在 0 到 {MAX_REVIEW_DEPTH} 之间")
+        if type(allow_child_artifacts) is not bool:
+            raise ContractError("子任务产物授权必须是明确布尔值")
+        # 与提交意图一起持久化。缺省不增加字段，已有请求键的重试仍匹配。
+        limits = {} if max_depth is None else {"max_depth": max_depth}
+        if allow_child_artifacts:
+            limits["allow_child_artifacts"] = True
         self.get_profile(session_id)
         return self.tasks.submit_task(
             session_id, goal, request_key=request_key,
             json_artifact_path=json_artifact_path,
+            review_sources=review_sources,
+            acceptance_spec=normalized,
+            budget=JsonObject(json.dumps(limits)) if limits else None,
         )
 
     def get_task(self, session_id: str, task_id: str) -> TaskState:
-        self.get_profile(session_id)
-        task = self.tasks.get_task(task_id)
-        if task is None or task.session_id != session_id:
-            raise TaskStoreError("任务不属于指定后台会话")
-        return task
+        with self.task_view(session_id, task_id) as (_, task):
+            return task
+
+    @contextmanager
+    def task_view(self, session_id: str, task_id: str):
+        # 先在该快照核验后台配置和任务归属，随后才能读取任务事件与审批正文。
+        with self.tasks.session_view(session_id) as (connection, session):
+            self._read_profile(connection, session)
+            task = self.tasks.get_task(task_id, connection=connection)
+            if task is None or task.session_id != session_id:
+                raise TaskStoreError("任务不属于指定后台会话")
+            yield connection, task
 
     def read_events(
         self,
@@ -148,5 +184,38 @@ class TaskService:
         after_seq: int = 0,
     ) -> tuple[TaskEvent, ...]:
         # 先检查会话归属，再消费既有任务内游标，不自行制造事件副本。
-        self.get_task(session_id, task_id)
-        return self.events.read_events(task_id, after_seq=after_seq)
+        with self.task_view(session_id, task_id) as (connection, _):
+            validate_event_page(after_seq)
+            return load_event_page(connection, task_id, after_seq=after_seq)
+
+    def sync_log(self, session_id: str, task_id: str) -> int:
+        """把本次读取时根任务及子任务已提交的事件补到各自 JSONL。"""
+        with self.task_view(session_id, task_id) as (connection, task):
+            # 固定每个任务的上限，投递期间产生的新事件由下次消费。
+            marks = connection.execute(
+                "SELECT e.task_id, MAX(e.seq) AS seq FROM tasks t "
+                "JOIN task_events e USING(task_id) JOIN outbox o USING(event_id) "
+                "WHERE t.root_task_id = ? AND o.delivered_at IS NULL GROUP BY e.task_id",
+                (task.task_id,),
+            ).fetchall()
+        projection = EventProjection(self.database)
+        confirmed = 0
+        failures = []
+        for row in marks:
+            try:
+                confirmed += projection.flush_task(row["task_id"], through_seq=row["seq"])
+            except ProjectionError as error:
+                # 各任务有独立转录；一份文件写不进去时继续处理其他文件。
+                failures.append(f"{row['task_id']}（{error}）")
+        if failures:
+            raise ProjectionError("仍待补投的任务：" + "、".join(failures))
+        return confirmed
+
+    def sync_finished_log(self, session_id: str, task_id: str) -> None:
+        # 业务已提交；日志失败保留 outbox，重试 sync-log 只补投影。
+        try:
+            self.sync_log(session_id, task_id)
+        except Exception as error:
+            logging.getLogger(__name__).warning(
+                "任务 %s 的日志尚未同步，可通过 sync-log 补投：%s", task_id, error,
+            )

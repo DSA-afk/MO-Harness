@@ -61,9 +61,28 @@ def _model_preferences(home: Path) -> dict:
         raise ConfigError("无法读取本机模型设置") from error
     if (not isinstance(data, dict) or not isinstance(data.get("models"), dict)
             or not isinstance(data.get("keys"), dict)
-            or not all(isinstance(k, str) and isinstance(v, str) for k, v in data["keys"].items())):
+            or not all(isinstance(k, str) and isinstance(v, str) for k, v in data["keys"].items())
+            or not isinstance(data.get("deleted_models", []), list)
+            or not all(isinstance(name, str) for name in data.get("deleted_models", []))):
         raise ConfigError("本机模型设置格式无效")
     return data
+
+
+def _write_model_preferences(home: Path, preferences: dict) -> None:
+    # 新增、编辑和删除都先写完整临时文件，再一次替换本机配置。
+    home.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=home,
+                                         prefix=".web-models-", suffix=".tmp", delete=False) as stream:
+            temporary = Path(stream.name)
+            json.dump(preferences, stream, ensure_ascii=False, indent=2)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, home / "web-models.json")
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def _crypt_model_key(data: bytes, *, decrypt: bool = False) -> bytes:
@@ -125,6 +144,9 @@ def load_models(paths: list[Path] | None = None) -> dict[str, ModelSpec]:
         if not isinstance(entry, dict):
             raise ConfigError("本机模型条目格式无效")
         raw_models.setdefault(model_id, {}).update(entry)
+    # 记录被删除的 ID，以免仓库或本机 TOML 中的同名条目重启后重新出现。
+    for model_id in preferences.get("deleted_models", []):
+        raw_models.pop(model_id, None)
     known = set(ModelSpec.__dataclass_fields__)
     models: dict[str, ModelSpec] = {}
     for model_id, entry in raw_models.items():
@@ -165,7 +187,7 @@ def load_secrets(path: Path | None = None) -> dict[str, str]:
     return secrets
 
 
-def save_model_connection(model: ModelSpec, model_id: str, base_url: str, api_key: str = "", *, make_default: bool = True) -> ModelSpec:
+def save_model_connection(model: ModelSpec | None, model_id: str, base_url: str, api_key: str = "", *, make_default: bool = True) -> ModelSpec:
     # 此函数仅由明确的页面保存操作调用；先验证和加密，再原子替换本机设置。
     model_id, base_url, api_key = model_id.strip(), base_url.strip().rstrip("/"), api_key.strip()
     if (not model_id or len(model_id) > 200 or len(base_url) > 2048 or len(api_key) > 8192
@@ -183,32 +205,40 @@ def save_model_connection(model: ModelSpec, model_id: str, base_url: str, api_ke
         raise ConfigError("Base URL 必须是有效的 HTTP 或 HTTPS 接口根地址") from None
     home = config_dir()
     preferences = _model_preferences(home)
-    key_env = model.key_env
     if api_key:
         # 每次替换使用独立凭证名，其他会话不会把新密钥发送到其仍在使用的旧地址。
         key_env = "MO_WEB_MODEL_" + uuid.uuid4().hex.upper()
         preferences["keys"][key_env] = base64.b64encode(_crypt_model_key(api_key.encode("utf-8"))).decode("ascii")
-    else:
+    elif model is not None:
         api_key_for(model)  # 留空只允许保留已存在的有效凭证。
-    updated = replace(model, id=model_id, base_url=base_url, key_env=key_env)
+        key_env = model.key_env
+    else:
+        raise ConfigError("新增模型需要填写 API Key")
+    # 新增使用 ModelSpec 默认参数，编辑则保留原模型的高级参数。
+    updated = (ModelSpec(id=model_id, base_url=base_url, key_env=key_env) if model is None
+               else replace(model, id=model_id, base_url=base_url, key_env=key_env))
     preferences["models"][model_id] = {key: value for key, value in asdict(updated).items()
                                        if key not in {"id", "context_window", "soft_budget"}}
+    if model_id in preferences.get("deleted_models", []):
+        preferences["deleted_models"].remove(model_id)
     if make_default:
         preferences["default_model"] = model_id
-    home.mkdir(parents=True, exist_ok=True)
-    temporary = None
-    try:
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=home,
-                                         prefix=".web-models-", suffix=".tmp", delete=False) as stream:
-            temporary = Path(stream.name)
-            json.dump(preferences, stream, ensure_ascii=False, indent=2)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, home / "web-models.json")
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
+    _write_model_preferences(home, preferences)
     return updated
+
+
+def delete_model_connection(model_id: str) -> None:
+    # 默认项必须先切换，避免 CLI 和桌面下次启动找不到模型。
+    home = config_dir()
+    if model_id == load_settings(home / "settings.toml").default_model:
+        raise ConfigError("请先对另一个模型选择“保存并使用”，再删除默认模型")
+    preferences = _model_preferences(home)
+    deleted = preferences.setdefault("deleted_models", [])
+    if model_id not in deleted:
+        deleted.append(model_id)
+    # 可能有其他模型共享加密凭证，此操作只删除模型条目。
+    preferences["models"].pop(model_id, None)
+    _write_model_preferences(home, preferences)
 
 
 def api_key_for(spec: ModelSpec, secrets: dict[str, str] | None = None) -> str:
@@ -233,7 +263,7 @@ class Settings:
 
     default_model: str = "qwen3.8-max"
     permission_mode: str = "default"
-    sandbox: str = "auto"  # auto | bwrap | off
+    sandbox: str = "auto"  # auto | bwrap | off | offline（Linux 离线工具进程）
     extra_writable: list[str] = field(default_factory=list)
     # 项目外允许读取工具直接打开的目录。工作区根目录、临时目录和 extra_writable 始终包含在内。
     extra_readable: list[str] = field(default_factory=list)

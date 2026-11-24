@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from mo_harness.security import processes
+from mo_harness.security.offline import offline_command, require_offline
 
 _logger = logging.getLogger(__name__)
 
@@ -81,8 +82,13 @@ class Sandbox:
         self.mode = mode
         self.secret_env = secret_env
         self.env_keep = env_keep
-        if mode not in ("auto", "bwrap", "off"):
-            raise ValueError(f"sandbox 必须为 auto、bwrap 或 off，当前值为 {mode!r}")
+        if mode not in ("auto", "bwrap", "off", "offline"):
+            raise ValueError(f"未知 sandbox 模式：{mode!r}")
+        if mode == "offline":
+            require_offline()
+            self.enabled = True
+            self.writable = []
+            return
 
         # off 不进行探测；auto 允许回退，显式 bwrap 不可用则报错。
         available = bwrap_works() if mode != "off" else False
@@ -102,6 +108,8 @@ class Sandbox:
         )
 
     def argv(self, command: str) -> list[str]:
+        if self.mode == "offline":
+            return offline_command("/bin/bash", "-c", command)
         # 此处只组装参数。未启用隔离时仍通过 bash -c 执行。
         if not self.enabled:
             return ["bash", "-c", command]
@@ -130,7 +138,7 @@ class Sandbox:
         process = await processes.start_exec(
             *self.argv(command),
             cwd=str(cwd),
-            env=scrubbed_env(self.secret_env, self.env_keep),
+            env={} if self.mode == "offline" else scrubbed_env(self.secret_env, self.env_keep),
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,

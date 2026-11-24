@@ -114,25 +114,30 @@ class ContextMeter:
     soft_budget: int
     prompt_tokens: int = 0
     completion_tokens: int = 0
-    cached_tokens: int = 0
+    cached_tokens: int | None = None
     total_prompt: int = 0
     total_completion: int = 0
     requests: int = 0
+    retries: int = 0
+    compactions: int = 0
     # 压缩后首次请求的提示词大小：系统提示词、工具列表和摘要的无历史成本。
     floor: int = 0
     floor_pending: bool = False
 
-    def record(self, usage: dict[str, Any] | None) -> bool:
+    def record(self, usage: dict[str, Any] | None, *, count_request: bool = True) -> bool:
         """记录一次回答的用量。端点未返回用量时返回 False。"""
         if not usage:
+            self.cached_tokens = None
             return False
         self.prompt_tokens = int(usage.get("prompt_tokens") or 0)
         self.completion_tokens = int(usage.get("completion_tokens") or 0)
         details = usage.get("prompt_tokens_details") or {}
-        self.cached_tokens = int(details.get("cached_tokens") or 0)
+        cached = details.get("cached_tokens")
+        self.cached_tokens = int(cached) if cached is not None else None
         self.total_prompt += self.prompt_tokens
         self.total_completion += self.completion_tokens
-        self.requests += 1
+        if count_request:
+            self.requests += 1
         if self.floor_pending:
             self.floor = self.prompt_tokens
             self.floor_pending = False
@@ -168,9 +173,10 @@ class ContextMeter:
         return self.floor == 0 or self.used >= self.floor + self.soft_budget // 2
 
     def line(self) -> str:
+        cached = "未知" if self.cached_tokens is None else f"{self.cached_tokens:,}"
         return (
             f"上下文 {self.used:,} / {self.context_window:,} Token（{self.fraction:.1%}），"
-            f"软预算 {self.soft_budget:,}，缓存 {self.cached_tokens:,}；"
+            f"软预算 {self.soft_budget:,}，缓存 {cached}；"
             f"本次会话累计输入 {self.total_prompt:,} / 输出 {self.total_completion:,} Token，"
             f"共 {self.requests} 次请求"
         )

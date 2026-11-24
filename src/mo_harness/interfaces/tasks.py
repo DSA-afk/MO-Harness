@@ -9,10 +9,14 @@ import sys
 from pathlib import Path
 
 from mo_harness.config import ConfigError
+from mo_harness.tasks.control import checkpoint_action, control_task
+from mo_harness.storage.execution_store import ExecutionStoreError
+from mo_harness.storage.jsonl_io import JsonlWriteError
 from mo_harness.storage.database import Database, DatabaseError
+from mo_harness.storage.event_projection import ProjectionError
 from mo_harness.storage.event_store import EventStoreError
 from mo_harness.storage.task_store import TaskStoreError
-from mo_harness.tasks.models import ContractError, TaskState
+from mo_harness.tasks.models import ContractError, JsonObject, TaskState
 from mo_harness.tasks.service import TaskService
 
 
@@ -42,13 +46,33 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     submit.add_argument("--session", required=True)
     submit.add_argument("--request-key", required=True)
     submit.add_argument("-p", "--prompt", required=True, help="任务正文；- 从 stdin 读取")
+    submit.add_argument("--max-depth", type=int, help="最大子任务深度，根为 0，默认 2")
+    submit.add_argument("--allow-child-artifacts", action="store_true",
+                        help="允许 writer 在各自的任务目录交付 result.json")
+    submit.add_argument("--acceptance", type=Path, help="读取指定 UTF-8 JSON 文件中的验收条件")
+    submit.add_argument(
+        "--review-source", action="append", default=[], metavar="SOURCE",
+        help="允许 Fork 复核引用的原文，可重复：dialogue 或 Read:文件路径（按最终参数精确匹配）",
+    )
 
-    for name in ("status", "events"):
-        command = commands.add_parser(name, help="查询持久任务事实")
+    for name in ("status", "events", "sync-log"):
+        help_text = "补投本任务及子任务已提交的 JSONL 日志" if name == "sync-log" else "查询持久任务事实"
+        command = commands.add_parser(name, help=help_text)
         command.add_argument("task_id")
         command.add_argument("--session", required=True)
         if name == "events":
             command.add_argument("--after-seq", type=int, default=0)
+    for name in ("pause", "resume", "close-review", "preview-file", "rewind-file"):
+        command = commands.add_parser(name)
+        command.add_argument("task_id")
+        command.add_argument("--session", required=True)
+        if name.endswith("file"):
+            command.add_argument("--invocation", required=True, help="受控写入的调用 ID")
+        else:
+            command.add_argument("--request-key", required=True)
+            command.add_argument("--version", type=int, required=True)
+            if name == "close-review":
+                command.add_argument("--note", required=True, help="人工确认停止及副作用核对依据")
     return parser.parse_args(argv)
 
 def main(argv: list[str] | None = None) -> int:
@@ -76,10 +100,23 @@ def main(argv: list[str] | None = None) -> int:
                 prompt = sys.stdin.read() if args.prompt == "-" else args.prompt
                 submitted = service.submit(
                     args.session, prompt, request_key=args.request_key,
+                    review_sources=tuple(args.review_source),
+                    max_depth=args.max_depth,
+                    allow_child_artifacts=args.allow_child_artifacts,
+                    acceptance_spec=JsonObject(args.acceptance.read_text(encoding="utf-8")).as_dict() if args.acceptance else None,
                 )
                 output = {"created": submitted.created, "task": _task_view(submitted.task)}
+            elif args.command in {"pause", "resume", "close-review"}:
+                output = control_task(database, args.session, args.task_id, args.command.replace("-", "_"),
+                                      args.request_key, args.version, getattr(args, "note", ""), source="background_cli")
+            elif args.command in {"preview-file", "rewind-file"}:
+                output = checkpoint_action(database, args.session, args.task_id, args.invocation,
+                                           restore=args.command == "rewind-file")
             elif args.command == "status":
                 output = _task_view(service.get_task(args.session, args.task_id))
+            elif args.command == "sync-log":
+                confirmed = service.sync_log(args.session, args.task_id)
+                output = {"task_id": args.task_id, "confirmed": confirmed}
             else:
                 events = service.read_events(
                     args.session, args.task_id, after_seq=args.after_seq,
@@ -103,7 +140,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     except (
         ConfigError, ContractError, DatabaseError, TaskStoreError,
-        EventStoreError, OSError, sqlite3.Error,
+        EventStoreError, ExecutionStoreError, JsonlWriteError, ProjectionError, OSError, sqlite3.Error,
     ) as error:
         print(f"mo-harness tasks: {error}", file=sys.stderr)
         return error.code if isinstance(error, ConfigError) else 1

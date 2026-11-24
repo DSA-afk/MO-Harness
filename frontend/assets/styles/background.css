@@ -1,0 +1,101 @@
+/* 后台运行直接占用现有工作区；样式限定在模块内，沿用工作台主题变量。 */
+.utility-panel[data-kind="tasks"]{width:min(100%,1280px)}
+.utility-panel[data-kind="tasks"]>.utility-scroll{padding-top:0}
+.background-run{min-width:0;font:var(--type-body)/var(--line-body) var(--font-ui)}
+.background-run .availability{display:grid;justify-items:start;gap:16px;max-width:640px;padding:32px 0}
+.background-run .availability h3{font:600 var(--type-heading)/var(--line-heading) var(--font-ui)}
+.background-run .availability p{color:var(--text-secondary);overflow-wrap:anywhere}
+.background-run h2,.background-run h3,.background-run p{margin:0}
+.background-run .task-title{font-size:20px;line-height:30px;font-weight:600;overflow-wrap:anywhere}
+.background-run h3{font-size:15px;font-weight:600}
+.background-run .icon{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.background-run .task-header{display:flex;align-items:center;justify-content:space-between;gap:24px;padding-block:0 24px}
+.background-run .task-heading{min-width:0;flex:1}
+.background-run .status-line{display:flex;align-items:center;flex-wrap:wrap;gap:12px;margin-top:12px;color:var(--text-secondary);font-size:13px}
+.background-run .status-badge{padding:3px 10px;border-radius:6px;background:var(--surface-panel);color:var(--text-primary);font-weight:500}
+.background-run .status-detail{padding-left:12px;border-left:1px solid var(--border-control)}
+.background-run .task-actions,.background-run .action-group,.background-run .actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.background-run .task-actions{flex:none;justify-content:flex-end;row-gap:12px}
+.background-run .manage-actions{border-left:1px solid var(--border-subtle);padding-left:12px;margin-left:4px}
+.background-run button,.background-run input,.background-run textarea{font:inherit;color:inherit}
+.background-run button{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:36px;padding:6px 12px;border:1px solid var(--border-control);border-radius:8px;background:var(--surface-raised);font-size:13px;white-space:nowrap;cursor:pointer;transition:background-color 140ms,color 140ms}
+.background-run button:hover:not(:disabled){background:var(--surface-hover)}
+.background-run button:active:not(:disabled){transform:translateY(1px)}
+.background-run button:disabled{color:var(--text-secondary);background:var(--surface-panel);border-color:var(--border-subtle);opacity:.55;cursor:default}
+.background-run button.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+.background-run button.primary:hover:not(:disabled){background:var(--accent-hover)}
+.background-run button.primary:disabled{background:var(--surface-panel);border-color:var(--border-subtle);color:var(--text-secondary)}
+.background-run button .icon{width:16px;height:16px}
+.background-run :focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.background-run ::selection{background:var(--surface-hover)}
+.background-run .task-meta{display:flex;align-items:center;flex-wrap:wrap;gap:12px 20px;padding-block:16px;border-block:1px solid var(--border-subtle);color:var(--text-secondary);font-size:12px}
+.background-run .meta-item{display:flex;align-items:center;gap:8px;min-width:0}
+.background-run .meta-item+.meta-item{padding-left:20px;border-left:1px solid var(--border-subtle)}
+.background-run .meta-path{max-width:230px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.background-run .meta-value{color:var(--text-primary);font-variant-numeric:tabular-nums}
+.background-run .meta-budget{gap:14px}
+.background-run .meta-help{margin-left:auto;gap:7px;font-size:12px}
+.background-run[data-mode="draft"] .meta-budget{display:none}
+.background-run .feedback{margin-top:12px;color:var(--text-secondary);font-size:13px;overflow-wrap:anywhere}
+.background-run .feedback:empty{display:none}
+.background-run #bg-error{color:var(--status-error)}
+.background-run .run-panels{display:grid;gap:20px;margin-top:24px}
+.background-run .run-panel{min-width:0;border:1px solid var(--border-subtle);border-radius:12px;overflow:hidden;background:var(--surface-raised)}
+.background-run .run-panel>summary{display:flex;align-items:center;gap:12px;min-height:48px;padding:12px 18px;list-style:none;background:var(--surface-panel);font-size:16px;font-weight:600;cursor:pointer}
+.background-run .run-panel>summary::-webkit-details-marker{display:none}
+.background-run .run-panel[open]>summary{border-bottom:1px solid var(--border-subtle)}
+.background-run .run-panel>summary:focus-visible{outline-offset:-3px}
+.background-run .chevron{width:14px;height:14px;transition:transform 180ms ease}
+.background-run .run-panel[open]>summary .chevron{transform:rotate(90deg)}
+.background-run .panel-body{padding:16px 22px}
+.background-run pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font:13px/22px Consolas,"Microsoft YaHei",monospace}
+.background-run #bg-result{font:14px/26px var(--font-ui)}
+.background-run .event-list{list-style:none;padding:0;margin:0}
+.background-run .event-list li{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:16px;position:relative;padding:10px 0 10px 24px;border-bottom:1px solid var(--border-subtle)}
+.background-run .event-list li:last-child{border-bottom:0}
+.background-run .event-list li::before{content:"";position:absolute;left:2px;top:18px;width:6px;height:6px;border:1px solid var(--text-secondary);border-radius:50%;background:var(--surface-raised)}
+.background-run .event-list li:not(:last-child)::after{content:"";position:absolute;left:5px;top:26px;bottom:-10px;width:1px;background:var(--border-subtle)}
+.background-run .event-label{overflow-wrap:anywhere}
+.background-run .event-list time{font-size:12px;line-height:24px;color:var(--text-secondary);font-variant-numeric:tabular-nums}
+.background-run .empty-note{color:var(--text-secondary);font-size:13px}
+.background-run .identity-body{color:var(--text-secondary)}
+.background-run .diagnostic{margin-top:16px;padding-top:12px;border-top:1px solid var(--border-subtle)}
+.background-run .diagnostic summary{font-size:13px;cursor:pointer}
+.background-run .diagnostic pre{margin-top:8px}
+.background-run #bg-draft-editor{margin-top:24px;max-width:800px}
+.background-run fieldset{margin:0;padding:0;border:0;min-width:0}
+.background-run .field-label{display:block;margin-bottom:8px;font-size:13px;font-weight:500}
+.background-run .child-artifacts{display:flex;align-items:center;gap:8px;margin:12px 0;font-size:13px}
+.background-run .child-artifacts input{width:auto}
+.background-run .child-artifacts{display:flex;align-items:center;gap:8px;margin:12px 0;font-size:13px}
+.background-run .child-artifacts input{width:auto}
+.background-run input,.background-run textarea{width:100%;padding:8px 12px;border:1px solid var(--border-control);border-radius:8px;background:var(--surface-raised)}
+.background-run textarea{min-height:96px;resize:vertical;line-height:24px}
+.background-run input:disabled,.background-run textarea:disabled{color:var(--text-secondary);background:var(--surface-panel)}
+.background-run .limits{display:flex;flex-wrap:wrap;gap:20px 28px;margin-top:20px}
+.background-run .number-field{display:flex;align-items:center;gap:8px}
+.background-run .number-field input{width:88px;min-height:36px;padding:6px 10px;font-size:13px;font-variant-numeric:tabular-nums}
+.background-run .number-field span{color:var(--text-secondary);font-size:12px}
+.background-run .token-field input{width:128px}
+.background-run .timeout-field input{width:96px}
+.background-run #bg-approvals:empty{display:none}
+.background-run #bg-approvals>section{margin-top:24px;padding:18px 22px;border:1px solid var(--border-control);border-radius:12px;background:var(--surface-raised)}
+.background-run #bg-approvals h3{margin-bottom:12px}
+.background-run #bg-approvals pre{padding:12px 16px;border-radius:8px;background:var(--surface-panel)}
+.background-run #bg-approvals .actions{margin-top:16px}
+@media(max-width:1100px){
+.background-run .task-header{align-items:flex-start;flex-direction:column;gap:16px}
+.background-run .task-actions{justify-content:flex-start}
+.background-run .meta-help{margin-left:0}
+
+}
+@media(max-width:760px){
+.background-run .task-meta{column-gap:12px}
+.background-run .meta-item+.meta-item{padding-left:0;border-left:0}
+.background-run .meta-budget{flex-wrap:wrap}
+.background-run .event-list li{grid-template-columns:minmax(0,1fr);gap:0}
+
+}
+@media(prefers-reduced-motion:reduce){
+.background-run button,.background-run .chevron{transition:none}
+}

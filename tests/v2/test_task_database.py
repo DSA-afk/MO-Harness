@@ -52,6 +52,33 @@ def table_names(connection):
     )}
 
 
+def test_review_slot_upgrade_preserves_unknown_legacy_worker(tmp_path, monkeypatch):
+    database = Database(tmp_path / "v10-slot.sqlite3")
+    with monkeypatch.context() as legacy:
+        legacy.setattr(module, "_MIGRATIONS", module._MIGRATIONS[:10])
+        database.initialize()
+        with database.transaction() as connection:
+            insert_session(connection)
+            insert_task(connection, status="needs_review")
+            connection.execute("INSERT INTO run_attempts VALUES ('old', 'task', '2026-11-24')")
+            connection.execute(
+                "INSERT INTO background_runs(task_id, attempt_id, worker_id, pid, task_version, lease_until, "
+                "deadline, max_requests, token_limit, uncertain) VALUES ('task','old','old',1,1,0,1,4,1000,1)"
+            )
+    backup = database.initialize(backup_dir=tmp_path / "backups")
+    assert backup.is_file()
+    with database.transaction() as connection:
+        row = connection.execute("SELECT token, slot, budget_token, uncertain, finished_at FROM background_runs").fetchone()
+        assert tuple(row) == (1, 0, None, 1, None)
+        connection.execute("INSERT INTO run_attempts VALUES ('new', 'task', '2026-11-24')")
+        with pytest.raises(sqlite3.IntegrityError, match="incompatible active background slot"):
+            connection.execute(
+                "INSERT INTO background_runs(task_id, attempt_id, worker_id, pid, task_version, lease_until, "
+                "deadline, max_requests, token_limit, slot, budget_token) "
+                "VALUES ('task','new','new',2,1,10,20,4,1000,1,1)"
+            )
+
+
 def test_initialize_reopen_and_commit_with_escaped_path(tmp_path):
     path = tmp_path / "子目录" / "任务库 #1.sqlite3"
     database = Database(path)

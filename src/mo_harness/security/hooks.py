@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from mo_harness.security import processes
+from mo_harness.security.offline import offline_command
 
 
 # 任务完成事件由受管理 Worker 触发，和 Session 的轮次事件分别注册。
@@ -163,6 +164,7 @@ class HookEngine:
         # Session 只传入模型凭证的变量名；不在引擎中读取或保存凭证值。
         # 默认空集合兼容独立调用，普通 Hook 服务变量继续继承。
         self.secret_env = secret_env
+        self.offline = False
         self.permission_mode = "default"
         self._background: set[asyncio.Task[Any]] = set()
         self._running: set[asyncio.Task[Any]] = set()
@@ -288,10 +290,13 @@ class HookEngine:
             # 沿用系统默认 Shell。
             # Windows 不会因脚本有 shebang 就自动选择 Bash。
             startup = processes.ProcessStartup(self, "Hook", _cleanup)
-            process = await processes.start_shell(
-                registration.command,
+            # 离线模式从空环境进入内核隔离，再交给 Shell 解释命令。
+            spawn = processes.start_exec if self.offline else processes.start_shell
+            argv = offline_command("/bin/sh", "-c", registration.command) if self.offline else [registration.command]
+            process = await spawn(
+                *argv,
                 cwd=str(self.cwd),
-                env=env,
+                env={} if self.offline else env,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,

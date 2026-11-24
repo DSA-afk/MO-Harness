@@ -18,7 +18,7 @@ from typing import Any
 
 from mo_harness import __version__
 from mo_harness.core.messages import Message
-from mo_harness.storage.jsonl_io import append_jsonl
+from mo_harness.storage.jsonl_io import _locked, append_jsonl
 
 # 写入方向：Session 的 Message -> Transcript.append() -> JSONL 文件。
 # 恢复方向：JSONL 文件 -> load_messages() -> repair_history() -> Message 历史。
@@ -137,6 +137,26 @@ def usage_to_anthropic(usage: dict[str, Any] | None) -> dict[str, int]:
     }
 
 
+def is_projected_event(entry: Any, session_id: str) -> bool:
+    # 投影属于指定会话的 system 行，不参与模型消息配对，也不证明会话已经启动。
+    return (isinstance(entry, dict) and entry.get("type") == "system"
+            and entry.get("subtype") == "task_event" and entry.get("sessionId") == session_id
+            and isinstance(entry.get("event_id"), str) and bool(entry["event_id"])
+            and isinstance(entry.get("task_event"), dict))
+
+
+def has_only_projected_events(path: Path, session_id: str) -> bool:
+    # 使用与追加者相同的文件锁，避免把正在写入的一行识别成已有会话。
+    with _locked(path, 5.0), path.open(encoding="utf-8") as handle:
+        found = False
+        for raw in handle:
+            if raw.strip():
+                if not is_projected_event(json.loads(raw), session_id):
+                    return False
+                found = True
+        return found
+
+
 def iter_message_records(path: Path) -> Iterator[tuple[dict[str, Any], Message]]:
     """逐条读取有效消息，并把原外层身份与消息正文一起交给恢复消费者。"""
     # 不把 UUID 放进 Message.extra，避免将框架身份混入模型正文或扩展字段。
@@ -170,9 +190,33 @@ def load_messages(path: Path) -> list[Message]:
     messages: list[Message] = []
     for entry, message in iter_message_records(path):
         if entry.get("isCompactSummary"):
-            messages = []
-        messages.append(message)
+            messages = compacted_view(messages, entry, message)
+        else:
+            messages.append(message)
     return repair_history(messages)
+
+
+def compacted_view(history, entry, summary):
+    # 旧记录覆盖全部历史。新摘要只替换已汇总的前缀，后方原始消息保留
+    # 原工具配对和引用；摘要及切点在同一条 JSONL 中原子追加。
+    keep = entry.get("preservedMessages", 0)
+    if type(keep) is not int or not 0 <= keep <= len(history):
+        raise ValueError("摘要保留边界与原始历史不一致")
+    return [summary, *(history[-keep:] if keep else [])]
+
+
+def last_compact_input(path: Path) -> str | None:
+    # 启动时读取最近的尝试，进程在摘要请求中途退出也不会自动重发同一边界。
+    last = None
+    with path.open(encoding="utf-8") as handle:
+        for raw in handle:
+            try:
+                row = json.loads(raw)
+            except ValueError:
+                continue
+            if isinstance(row, dict) and row.get("subtype") == "compact_attempt":
+                last = row.get("input_sha256")
+    return last
 
 
 

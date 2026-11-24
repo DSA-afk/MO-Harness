@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 875" role="img" aria-labelledby="title desc">
+  <title id="title">后台 review 从哪里取得复核证据</title>
+  <desc id="desc">左列 isolated 只传委派文本。右列 Fork 在父 Worker 关槽前封存授权的旧结果，子 Worker 验真后引用 R-7316。两条路径共用调度、预算及结果交付。</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1 9 5 0 9Z" fill="#516572"/></marker>
+    <style>
+      text {font-family:"Microsoft YaHei UI","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#183142;font-size:18px}
+      .title {font-size:36px;font-weight:700} .caption {font-size:17px;fill:#465d68} .heading {font-size:23px;font-weight:700}
+      .shared rect {fill:#eef3f6;stroke:#bdcbd3} .old rect {fill:white;stroke:#b5c2ca}
+      .new rect {fill:#eff9f4;stroke:#62a695} .new .heading {fill:#09664f}
+      .route {fill:none;stroke:#516572;stroke-width:2.2;marker-end:url(#arrow)}
+    </style>
+  </defs>
+  <rect width="1040" height="875" fill="#fbfcfa"/>
+  <text class="title" x="38" y="58">后台 review 从哪里取得复核证据？</text>
+  <text class="caption" x="40" y="93">同一条委派「核对批次」，沿两列向下读。绿色节点标出 Fork 增加的处理。</text>
+  <path class="route" d="M520 210v15H272v19"/><path class="route" d="M520 210v15h248v19"/>
+  <path class="route" d="M272 388v26"/><path class="route" d="M768 388v26"/>
+  <path class="route" d="M272 540v26"/><path class="route" d="M768 540v26"/>
+  <path class="route" d="M272 700v25h248v20"/><path fill="none" stroke="#516572" stroke-width="2.2" d="M768 700v25H520"/>
+  <g class="shared"><rect x="38" y="120" width="964" height="90" rx="12"/>
+    <text class="heading" x="58" y="157">t0–t2　父模型完成读取，再发出 Task</text>
+    <text x="58" y="193">提交父任务 → 启动父 Worker → Read 返回 R-7316 → 父模型委派「核对批次」</text>
+  </g>
+  <g class="old"><rect x="38" y="250" width="468" height="138" rx="12"/>
+    <text class="heading" x="58" y="287">原流程　isolated</text>
+    <text x="58" y="323">t3　登记已授权的 Task 和子会话。</text>
+    <text x="58" y="352">子请求的业务输入只有委派文本。</text>
+  </g>
+  <g class="new"><rect x="534" y="250" width="468" height="138" rx="12"/>
+    <text class="heading" x="554" y="287">新流程　fork</text>
+    <text x="554" y="323">t3　以当前 Task 的助手消息为截止点。</text>
+    <text x="554" y="352">取此前已配对的 Read 和已提交的原结果。</text>
+  </g>
+  <g class="old"><rect x="38" y="420" width="468" height="120" rx="12"/>
+    <text class="heading" x="58" y="457">t4　交接执行槽</text>
+    <text x="58" y="493">父 Worker 清理并让槽，父任务等待。</text>
+    <text x="58" y="522">Supervisor 启动独立子 Worker。</text>
+  </g>
+  <g class="new"><rect x="534" y="420" width="468" height="120" rx="12"/>
+    <text class="heading" x="554" y="457">t4　封存证据，再交接执行槽</text>
+    <text x="554" y="493">入队事件记来源和 SHA-256。</text>
+    <text x="554" y="522">授权正文写入子转录，父 Worker 随后让槽。</text>
+  </g>
+  <g class="old"><rect x="38" y="572" width="468" height="128" rx="12"/>
+    <text class="heading" x="58" y="609">t5　子模型收到「核对批次」</text>
+    <text x="58" y="645">委派中省略凭单号，子模型缺少该证据。</text>
+    <text x="58" y="674">根预算生效，子模型的可执行工具为空。</text>
+  </g>
+  <g class="new"><rect x="534" y="572" width="468" height="128" rx="12"/>
+    <text class="heading" x="554" y="609">t5　子 Worker 核对快照后发送</text>
+    <text x="554" y="645">子模型收到历史凭单 R-7316 和本次委派。</text>
+    <text x="554" y="674">核对失败 → 父子均待核对，子请求不发出。</text>
+  </g>
+  <g class="shared"><rect x="38" y="751" width="964" height="90" rx="12"/>
+    <text class="heading" x="58" y="788">t6–t7　确认结果后，恢复同一父轮</text>
+    <text x="58" y="824">子结果落库并关槽 → 唤醒父任务 → PostToolUse 配回原 Task → 父模型汇总并收尾</text>
+  </g>
+</svg>

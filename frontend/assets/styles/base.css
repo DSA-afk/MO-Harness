@@ -1,0 +1,54 @@
+/* 展示令牌：语义角色是组件唯一的取色入口；旧名称仅兼容现有渲染函数。 */
+@font-face{font-family:"JetBrains Mono";font-weight:400;font-display:swap;src:url(/vendor/design/jetbrains-400.woff2) format("woff2")}
+:root{
+  color-scheme:light;
+  --surface-rail:#eeede9;--surface-canvas:#faf9f6;--surface-panel:#f2f0eb;--surface-raised:#ffffff;
+  --surface-hover:#e7e5df;--surface-selected:#dfddd6;--surface-pressed:#d5d2c9;--surface-user:#eeece6;
+  --text-primary:#292723;--text-secondary:#625f58;--text-tertiary:#6d6962;
+  --border-subtle:#dfdcd5;--border-control:#aaa59a;--accent:#a34d37;--accent-hover:#873f2e;--on-accent:#ffffff;
+  --scroll-thumb:#b5b0a5;--scroll-thumb-hover:#928c80;--message-current:#2f67b2;
+  --status-success:#28664e;--status-warning:#805b20;--status-error:#a33549;
+  --success-bg:#e7f2eb;--warning-bg:#f9efdc;--error-bg:#fae9ed;--code-keyword:#615291;
+  --overlay:#121d2b40;--floating-shadow:0 12px 40px #18223824;
+  --font-ui:"Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI","Microsoft YaHei","PingFang SC",sans-serif;
+  --font-code:Consolas,"JetBrains Mono","Microsoft YaHei",monospace;
+  --type-caption:12px;--type-control:13px;--type-body:14px;--type-title:16px;--type-heading:20px;
+  --line-caption:18px;--line-control:20px;--line-body:24px;--line-heading:28px;
+  --space-1:4px;--space-2:8px;--space-3:12px;--space-4:16px;--space-6:24px;--space-8:32px;--space-12:48px;
+  --radius-small:4px;--radius-control:8px;--radius-panel:12px;--radius-composer:20px;--radius-workspace:20px;
+  --control-small:28px;--control-height:32px;--control-primary:36px;--target-touch:44px;
+  --nav-width:200px;--reading:760px;--gutter:24px;
+  --motion-fast:140ms;--motion-panel:200ms;--ease-out:cubic-bezier(.16,1,.3,1);
+  --void:var(--surface-rail);--pane:var(--surface-canvas);--pane-hi:var(--surface-panel);
+  --line:var(--border-subtle);--line-hi:var(--border-control);--text:var(--text-primary);
+  --muted:var(--text-secondary);--faint:var(--text-tertiary);--cyan:var(--accent);--gold:var(--status-warning);
+  --ok:var(--status-success);--alert:var(--status-error);--violet:var(--code-keyword);
+  --active:var(--surface-selected);--user:var(--surface-user);--display:var(--font-ui);--mono:var(--font-code);
+}
+:root[data-theme="dark"]{
+  color-scheme:dark;
+  --surface-rail:#151618;--surface-canvas:#1f2022;--surface-panel:#252628;--surface-raised:#2a2b2e;
+  --surface-hover:#303134;--surface-selected:#343538;--surface-pressed:#3d3e41;--surface-user:#303134;
+  --text-primary:#e8e7e4;--text-secondary:#b9b6af;--text-tertiary:#a09d96;
+  --border-subtle:#3a3b3e;--border-control:#686967;--accent:#dfa28c;--accent-hover:#ecc0ad;--on-accent:#281a15;
+  --scroll-thumb:#48494c;--scroll-thumb-hover:#65666a;--message-current:#73a5ff;
+  --status-success:#81c6a4;--status-warning:#debc80;--status-error:#ec9ba6;
+  --success-bg:#203329;--warning-bg:#342b1d;--error-bg:#362329;--code-keyword:#baa8de;
+  --overlay:#06090f88;--floating-shadow:0 16px 48px #00000066;
+}
+/* 基础控件：状态、字号、命中区和焦点由同一组令牌约束。 */
+*{box-sizing:border-box;scrollbar-width:thin;scrollbar-color:var(--border-control) transparent}
+html,body{height:100%;margin:0;overflow:hidden}
+body{background:var(--surface-canvas);color:var(--text-primary);font:var(--type-body)/var(--line-body) var(--font-ui)}
+button,input,select,textarea{font:inherit;color:inherit}
+button{cursor:pointer}button,select,textarea,summary{-webkit-tap-highlight-color:transparent}
+button{transition:background-color var(--motion-fast),color var(--motion-fast),border-color var(--motion-fast)}
+button:disabled{cursor:default;color:var(--text-tertiary)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+[hidden]{display:none!important}::selection{background:var(--surface-selected);color:var(--text-primary)}
+svg{flex-shrink:0}.mono{font-family:var(--font-code)}.grow{flex:1;min-width:0}
+.ui-icon,.reader-more,.utility-header button,.usage-popover header button,.session-close,.file-close,#close-file-tree{display:grid;place-items:center;flex-shrink:0;width:var(--control-height);height:var(--control-height);min-height:var(--control-height);padding:0;border:0;border-radius:var(--radius-control);background:transparent;color:var(--text-secondary)}
+.ui-icon:hover,.reader-more:hover,.utility-header button:hover,.usage-popover header button:hover,.session-close:hover,.file-close:hover,#close-file-tree:hover{background:var(--surface-hover);color:var(--text-primary)}
+.ui-icon:active,.reader-more:active,.session-close:active,.file-close:active{background:var(--surface-pressed)}
+.ui-icon svg,.reader-more svg,.utility-header svg,.usage-popover header svg,.session-close svg,.file-close svg,#close-file-tree svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.ui-tooltip{position:fixed;inset:auto;margin:0;z-index:100;padding:var(--space-2) var(--space-3);max-width:280px;border:0;border-radius:var(--radius-control);background:var(--surface-raised);color:var(--text-primary);box-shadow:var(--floating-shadow);font:var(--type-caption)/var(--line-caption) var(--font-ui);pointer-events:none;overflow-wrap:anywhere}

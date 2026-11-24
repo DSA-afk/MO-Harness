@@ -36,11 +36,15 @@ include = ["mo_harness*"]
 
 # 保留既有资源范围，并加入 V2 数据库迁移 SQL。
 mo_harness = [
-    "interfaces/web/static/*",          # Web 页面及同目录静态资源
     "extensions/playbooks/*/SKILL.md",  # 各内置剧本的正文与元数据
     "extensions/builtin_agents/*.md",  # 内置 Agent 提示词
     "storage/migrations/*.sql",        # 版本化数据库迁移正文
 ]
+
+[tool.setuptools.data-files]
+"share/mo-harness/frontend" = ["frontend/*.html", "frontend/*.svg", "frontend/*.ico", "frontend/*.png"]
+"share/mo-harness/frontend/assets/js" = ["frontend/assets/js/*.js"]
+"share/mo-harness/frontend/assets/styles" = ["frontend/assets/styles/*.css"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

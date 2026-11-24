@@ -144,9 +144,10 @@ class Edit(Tool):
         "required": ["file_path", "old_string", "new_string"],
     }
 
-    def refusal(self, tool_input: dict[str, Any], ctx: ToolContext) -> str | None:
-        # Session 在需要审批时先调用此方法，避免批准必然失败的编辑。
-        # 此方法只检查，不写文件。
+    def _read_for_edit(
+        self, tool_input: dict[str, Any], ctx: ToolContext,
+    ) -> tuple[Path, str, int] | str:
+        # 预检与执行使用相同规则。成功返回路径、原文及匹配数，失败返回拒绝原因。
         path = ctx.resolve(tool_input["file_path"])
         old, new = tool_input["old_string"], tool_input["new_string"]
         if not path.is_file():
@@ -157,10 +158,11 @@ class Edit(Tool):
             return "old_string 与 new_string 内容相同"
 
         try:
-            found = path.read_text(encoding="utf-8").count(old)
+            text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as exc:
             return f"无法读取 {path}：{exc}"
 
+        found = text.count(old)
         if found == 0:
             return (
                 "文件中未找到 old_string，内容可能已发生变化。"
@@ -168,25 +170,26 @@ class Edit(Tool):
             )
         if found > 1 and not tool_input.get("replace_all"):
             return f"old_string 匹配到 {found} 处，请补充上下文或设置 replace_all"
-        return None
+        return path, text, found
+
+    def refusal(self, tool_input: dict[str, Any], ctx: ToolContext) -> str | None:
+        # 审批前只返回拒绝原因，批准后执行时会读取当时的文件版本。
+        checked = self._read_for_edit(tool_input, ctx)
+        return checked if isinstance(checked, str) else None
 
     async def run(self, tool_input: dict[str, Any], ctx: ToolContext) -> ToolResult:
-        # 执行时再次检查，即使调用方没有进行审批前的预检查也保留保护。
-        problem = self.refusal(tool_input, ctx)
-        if problem:
-            return ToolResult(problem, True)
-
-        path = ctx.resolve(tool_input["file_path"])
+        checked = self._read_for_edit(tool_input, ctx)
+        if isinstance(checked, str):
+            return ToolResult(checked, True)
+        path, text, found = checked
         old, new = tool_input["old_string"], tool_input["new_string"]
 
-        # 保留原版边界：再次读取发生在写入异常捕获之外。
-        text = path.read_text(encoding="utf-8")
         try:
-            # 使用实际匹配得到的完整新文本；快照写入器不重复实现 Edit。
+            # 用通过唯一性检查的文本替换，并把同一版本交给受管写入器核对。
             ctx.write_text(path, text.replace(old, new), source_text=text)
         except OSError as exc:
             return ToolResult(f"无法写入 {path}：{exc}", True)
-        return ToolResult(f"已替换 {path} 中的 {text.count(old)} 处匹配")
+        return ToolResult(f"已替换 {path} 中的 {found} 处匹配")
 
 
 def _walk(root: Path):

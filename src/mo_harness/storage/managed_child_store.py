@@ -12,8 +12,40 @@ from mo_harness.storage.database import Database
 from mo_harness.storage.event_store import append_event
 from mo_harness.storage.task_store import TaskStoreError
 from mo_harness.tasks.models import JsonObject, SessionRecord, TaskStatus, ToolInvocation
-from mo_harness.tasks.state_machine import task_transition_requirements
+from mo_harness.tasks.state_machine import validate_task_transition
 from mo_harness.tools.base import ToolResult
+
+
+MAX_REVIEW_DEPTH = 2
+
+
+def writer_workspace(project: Path, child_session_id: str) -> Path:
+    # 目录名只来自程序分配的会话 UUID；拒绝数据库中不符的标识和跳转路径。
+    if str(uuid.UUID(child_session_id)) != child_session_id:
+        raise TaskStoreError("writer 的会话身份无效")
+    path = project / ".mo-harness-children" / child_session_id
+    if path.resolve() != path or path.parent.is_symlink() or path.is_symlink():
+        raise TaskStoreError("writer 工作区不能经过目录链接")
+    return path
+
+
+def delegation_scope(connection, task_id):
+    # 深度和额度来自已登记的祖先，不接受模型自报。当前只开放根、协调者、叶子三层。
+    row = connection.execute(
+        "SELECT t.parent_task_id, p.parent_task_id AS grandparent, root.budget_json, "
+        "json_extract(e.payload_json, '$.subagent_type') AS agent FROM tasks t "
+        "JOIN tasks root ON root.task_id = t.root_task_id AND root.parent_task_id IS NULL "
+        "LEFT JOIN tasks p ON p.task_id = t.parent_task_id "
+        "LEFT JOIN task_events e ON e.task_id = t.task_id AND e.seq = 1 "
+        "AND e.event_type = 'managed_child_queued' WHERE t.task_id = ?", (task_id,),
+    ).fetchone()
+    if row is None:
+        raise TaskStoreError("找不到委派所属的根任务")
+    depth = int(row["parent_task_id"] is not None) + int(row["grandparent"] is not None)
+    limit = json.loads(row["budget_json"]).get("max_depth", MAX_REVIEW_DEPTH)
+    if type(limit) is not int or not 0 <= limit <= MAX_REVIEW_DEPTH:
+        raise TaskStoreError("根任务的委派深度额度无效")
+    return depth, limit, row["agent"]
 
 
 def _event(connection, task_id, attempt_id, kind, payload, at):
@@ -35,6 +67,8 @@ def queue_review_child(
     child_session_id: str,
     transcript_ref: Path,
     model_id: str,
+    *,
+    fork: JsonObject | None = None,
 ) -> None:
     # 一次已授权的 Task 调用对应一个子任务。ID 由程序分配，和模型调用 ID 无关。
     child_id = f"review-{running.invocation_id}"
@@ -44,7 +78,7 @@ def queue_review_child(
         source = connection.execute(
             "SELECT i.*, t.session_id, t.root_task_id FROM tool_invocations i "
             "JOIN tasks t USING(task_id) WHERE i.invocation_id = ? "
-            "AND t.status = 'running' AND t.parent_task_id IS NULL",
+            "AND t.status = 'running'",
             (running.invocation_id,),
         ).fetchone()
         if (
@@ -60,13 +94,30 @@ def queue_review_child(
         ):
             raise TaskStoreError("子任务缺少匹配的父任务、尝试或工具授权")
 
-        # 子会话独立登记；后台配置身份由父 Worker 持有，不给子会话签发领取资格。
+        # 在创建子会话和子任务的同一事务再次检查深度及直接父角色。
+        depth, limit, parent_agent = delegation_scope(connection, running.task_id)
+        agent = running.final_input.as_dict()["subagent_type"]
+        if depth >= limit or agent not in {"review", "coordinator", "writer"} or (
+            depth and (parent_agent != "coordinator" or agent != "review")
+        ):
+            raise TaskStoreError("子任务超出根任务深度或委派角色范围")
+
+        requested_cwd, cwd = parent.requested_cwd, parent.cwd
+        if agent == "writer":
+            # 即使绕过前端提示或旧进程设置，入队事务也须复核根提交的明确授权。
+            budget = connection.execute("SELECT budget_json FROM tasks WHERE task_id = ?",
+                                        (source["root_task_id"],)).fetchone()[0]
+            if json.loads(budget).get("allow_child_artifacts") is not True or fork is not None:
+                raise TaskStoreError("根任务没有授权此独立工作区")
+            cwd = requested_cwd = str(writer_workspace(Path(parent.cwd), child_session_id))
+
+        # 子会话独立登记；子 Worker 通过根会话复核后台配置，不另签独立配置。
         transcript_path = Path(parent.transcript_path).parent / transcript_ref
         connection.execute(
             "INSERT INTO sessions (session_id, requested_cwd, cwd, transcript_path, "
             "config_version, created_at, updated_at, parent_session_id, status, schema_version) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', 1)",
-            (child_session_id, parent.requested_cwd, parent.cwd, str(transcript_path),
+            (child_session_id, requested_cwd, cwd, str(transcript_path),
              parent.config_version, stamp, stamp, parent.session_id),
         )
         # 登记委派时只入队，子执行尝试由领取事务创建。
@@ -87,13 +138,26 @@ def queue_review_child(
         identity = {
             "invocation_id": running.invocation_id,
             "parent_session_id": parent.session_id,
+            "running_version": running.version,
+            "input_hash": running.input_hash,
             "child_task_id": child_id,
             "child_session_id": child_session_id,
             "transcript_ref": transcript_ref.as_posix(),
-            "subagent_type": "review",
+            "subagent_type": agent,
             "model_id": model_id,
-            "mode": "isolated",
+            "mode": running.final_input.as_dict().get("mode", "isolated"),
         }
+        # 正文仅保存在子转录，入队事务记录上界、最后已完成消息及独立核对用的摘要。
+        if identity["mode"] not in ("isolated", "fork") or (identity["mode"] == "fork") != (fork is not None):
+            raise TaskStoreError("后台复核模式与 Fork 快照不匹配")
+        if fork is not None:
+            data = fork.as_dict()
+            if (data["source_session_id"] != parent.session_id
+                    or data["parent_task_id"] != running.task_id
+                    or data["invocation_id"] != running.invocation_id):
+                raise TaskStoreError("Fork 快照不属于本次委派")
+            identity.update(source_message_ref=data["source_message_ref"],
+                            before_assistant_uuid=data["before_assistant_uuid"], fork_sha256=fork.sha256)
         _event(connection, child_id, None, "managed_child_queued", identity, at)
 
 def begin_queued_review(database: Database, running: ToolInvocation) -> None:
@@ -131,7 +195,7 @@ def begin_queued_review(database: Database, running: ToolInvocation) -> None:
 
 def _move(connection, child, expected, target, kind, payload, at):
     # 状态和事件共用调用方事务。版本不匹配就整体回滚。
-    task_transition_requirements(TaskStatus(expected), TaskStatus(target))
+    validate_task_transition(TaskStatus(expected), TaskStatus(target))
     updated = connection.execute(
         "UPDATE tasks SET status = ?, version = version + 1, updated_at = ? "
         "WHERE task_id = ? AND version = ? AND status = ?",
@@ -146,7 +210,7 @@ def save_review_child_result(connection: sqlite3.Connection, call: ToolInvocatio
     # 普通 Task 以及既有数据库中的早期同名调用可能没有持久子任务。
     children = connection.execute(
         "SELECT t.*, a.attempt_id FROM tasks t JOIN run_attempts a USING(task_id) "
-        "WHERE t.task_id = ? AND t.parent_task_id = ?",
+        "WHERE t.task_id = ? AND t.parent_task_id = ? ORDER BY a.rowid DESC LIMIT 1",
         (f"review-{call.invocation_id}", call.task_id),
     ).fetchall()
     if not children:

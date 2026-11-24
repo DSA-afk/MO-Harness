@@ -20,6 +20,11 @@ def test_initial_resource_matches_frozen_migration_identity():
         (6, "posttool_runs", 1),
         (7, "tool_message_links", 1),
         (8, "file_checkpoints", 2),
+        (9, "background_sessions", 1),
+        (10, "background_worker", 3),
+        (11, "review_slots", 5),
+        (12, "workflows", 3),
+        (13, "workflow_pairs", 3),
     ]
     initial = loaded[0]
     assert (initial.version, initial.name, len(initial.statements)) == (

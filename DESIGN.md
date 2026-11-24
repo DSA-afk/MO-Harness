@@ -272,7 +272,7 @@ components:
 - 首条消息从阅读区顶部开始；助手无重复身份标识，聊天错误以中性状态和折叠详情呈现。
 - 圆角主区与输入保持平面层次；柔和阴影只用于轻菜单、提示与窄屏文件目录。
 
-规范从 [实际页面](src/mo_harness/interfaces/web/static/index.html) 提取；工作区依据见 [compact direction](.impeccable/review/compact-workspace-20261031/direction.md)，聊天呈现采用用户后续选择的 [A direction](.impeccable/review/chat-render-a-20261031/direction.md)。用户已授权更新现有设计系统。frontmatter 是基础令牌的规范层；无后缀为浅色，`-dark` 为深色同角色值。旧 `pane`、`cyan` 等仅为源码兼容别名。
+规范从 [实际页面](frontend/index.html) 提取；工作区依据见 [compact direction](.impeccable/review/compact-workspace-20261031/direction.md)，聊天呈现采用用户后续选择的 [A direction](.impeccable/review/chat-render-a-20261031/direction.md)。用户已授权更新现有设计系统。frontmatter 是基础令牌的规范层；无后缀为浅色，`-dark` 为深色同角色值。旧 `pane`、`cyan` 等仅为源码兼容别名。
 
 当前展示源 SHA256：`E5A3289F7EE0AA04DC621B7B51A95EAF5B4FA05330DCCC9BDE050E5A13D9256C`。连续工具跨审批合并修复见 `.impeccable/review/tool-batch-approval-20261101/evidence.md`；消息定位及其8px版本证据见 `.impeccable/review/message-index-scrollbar-20261101/evidence.md`，思考开合生命周期见 `.impeccable/review/thinking-lifecycle-20261101/evidence.md`；工具摘要与折叠侧栏见 `.impeccable/review/tool-summary-rail-20261101/evidence.md`；回复操作悬停行为见 `.impeccable/review/reply-hover-20261101/evidence.md`；思考与工具状态见 `.impeccable/review/tool-state-icons-20261101/evidence.md`；子面板与统一审批入口见 `.impeccable/review/child-panel-approval-20261101/evidence.md`；品牌布局及会话动画见 `.impeccable/review/brand-rail-motion-20261101/evidence.md`；审批及过程密度见 `.impeccable/review/approval-dock-20261101/evidence.md`；侧栏字形见 `.impeccable/review/sidebar-type-20261101/evidence.md`；中央品牌图见 `.impeccable/review/welcome-logo-20261101/evidence.md`；此前自动更新逻辑见 `.impeccable/review/frontend-reload-20261031/evidence.md`。工作区既有执行记录与截图见 [compact evidence](.impeccable/review/compact-workspace-20261031/evidence.md)；聊天 A 记录归 `.impeccable/review/chat-render-a-20261031/`，后续导航重复点击修复见 `.impeccable/review/navigation-toggle-20261031/evidence.md`；工作区浮窗居中和详情隐藏见 `.impeccable/review/centered-workspace-20261031/evidence.md`；首问创建及命名见 `.impeccable/review/lazy-session-20261031/evidence.md`。各轮 evidence 与 finish-review 仅覆盖对应源码和范围，不转记旧轮通过结论。本文件不固定运行通过数量或最终 disposition。聊天 A 以获批图作参考，未启动整图像素门禁。工作区 seed 为 none；Operate 界面按 Impeccable `reference/new-work.md:55` 采用 code-led，误启动的单图 SPEC 未完成记录已完整归档。两张获批图仍是分区视觉标准，不宣称机械整图像素验收通过。
 
@@ -466,7 +466,7 @@ Composer 使用抬升面、轻边界和 composer 圆角，内距 space-4、内�
 
 2026-11-01用户进一步要求图片与文字并排：空会话欢迎区的96px logo位于“从一个想法开始”左侧，间距24px、垂直居中；整组与输入框共用中心线，下缘至输入框24px。此要求替代此前上下堆叠方案。logo使用MO-Harness替代文字，只有空会话显示，首条消息出现后随欢迎区隐藏，新建空会话重新显示。短桌面窗口继续保留内容高度及24px顶部留白，避免遮到模型栏。复用现有logo.svg，未修改图标素材、对话逻辑或增加移动端适配。明暗主题、短窗口及收起截图与动画交互证据见 `.impeccable/review/brand-rail-motion-20261101/evidence.md`。
 
-唯一矢量源为 `src/mo_harness/interfaces/web/static/logo.svg`，另导出512px PNG和16/20/24/32/40/48/64/128/256px多图层ICO。Windows窗口图标使用ICO，网页标记与浏览器优先使用SVG；ICO采用32位DIB，规避WinForms缩放读取压缩PNG图层的异常。资源按模块路径定位，沿用现有包资源规则。证据见 `.impeccable/review/app-icon-20261031/evidence.md`。
+唯一矢量源为 `frontend/logo.svg`，另导出512px PNG和16/20/24/32/40/48/64/128/256px多图层ICO。Windows窗口图标使用ICO，网页标记与浏览器优先使用SVG；ICO采用32位DIB，规避WinForms缩放读取压缩PNG图层的异常。源码从顶层 `frontend/` 读取图标，wheel 安装后从 `share/mo-harness/frontend/` 读取。证据见 `.impeccable/review/app-icon-20261031/evidence.md`。
 
 ### 用户消息定位与对话滚动条
 

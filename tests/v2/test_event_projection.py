@@ -62,17 +62,32 @@ def spawn(code, *args, stdin=None):
     )
 
 
-def test_flush_watermark_keeps_message_shape_chain_and_replay(fixture):
+def test_flush_watermark_keeps_message_shape_chain_and_replay(fixture, monkeypatch):
     database, tasks, task, path = fixture
     transcript = Transcript(path, "session", path.parent)
     first = transcript.append(Message("user", "保留用户消息"))
     tasks.save_plan(task.task_id, expected_version=1, plan="计划", budget=JsonObject(), steps=())
+    tasks.save_plan(task.task_id, expected_version=2, plan="调整后计划", budget=JsonObject(), steps=())
     projection = EventProjection(database)
     assert projection.flush_task(task.task_id, through_seq=1) == 1
     assert [item["task_event"]["seq"] for item in records(path) if "task_event" in item] == [1]
-    assert projection.flush_task(task.task_id, through_seq=2) == 1
+    seen_prefix, syncs = [], []
+    loads, fsync = json.loads, os.fsync
+    def counted_loads(data, *args, **kwargs):
+        if isinstance(data, str) and "保留用户消息" in data:
+            seen_prefix.append(data)
+        return loads(data, *args, **kwargs)
+    def counted_sync(fd):
+        syncs.append(fd)
+        return fsync(fd)
+    with monkeypatch.context() as counted:
+        counted.setattr(jsonl_io.json, "loads", counted_loads)
+        counted.setattr(jsonl_io.os, "fsync", counted_sync)
+        assert projection.flush_task(task.task_id, through_seq=3) == 2
+    assert len(seen_prefix) == len(syncs) == 1
+    assert [item["task_event"]["seq"] for item in records(path) if "task_event" in item] == [1, 2, 3]
     before_replay = path.read_bytes()
-    assert projection.flush_task(task.task_id, through_seq=2) == 0
+    assert projection.flush_task(task.task_id, through_seq=3) == 0
     assert path.read_bytes() == before_replay
     second = transcript.append(Message("assistant", [{"type": "text", "text": "保留助手消息"}]))
     messages = [item for item in records(path) if item["type"] in {"user", "assistant"}]
@@ -88,53 +103,55 @@ def test_flush_watermark_keeps_message_shape_chain_and_replay(fixture):
 def test_write_failure_keeps_committed_task_pending_and_retryable(fixture, monkeypatch):
     database, tasks, task, path = fixture
     projection = EventProjection(database)
-    real_append = projection_module.append_jsonl
+    real_append = projection_module.append_jsonl_batch
 
     def fail_write(*args, **kwargs):
         raise OSError("fixture write failure")
 
-    monkeypatch.setattr(projection_module, "append_jsonl", fail_write)
+    monkeypatch.setattr(projection_module, "append_jsonl_batch", fail_write)
     with pytest.raises(ProjectionError):
         projection.flush_task(task.task_id, through_seq=1)
     assert tasks.get_task(task.task_id) == task and not path.exists()
     pending = EventStore(database).list_pending()[0]
     assert pending.attempts == 1 and pending.last_error_code == "projection_failed"
-    monkeypatch.setattr(projection_module, "append_jsonl", real_append)
+    monkeypatch.setattr(projection_module, "append_jsonl_batch", real_append)
     assert projection.flush_task(task.task_id, through_seq=1) == 1
     assert len(records(path)) == 1 and EventStore(database).list_pending() == ()
 
 
 def test_same_identity_different_log_content_stops_confirmation(fixture):
-    database, _, task, path = fixture
-    event = EventStore(database).read_events(task.task_id)[0]
+    database, tasks, task, path = fixture
+    tasks.save_plan(task.task_id, expected_version=1, plan="计划", budget=JsonObject(), steps=())
+    first, event = EventStore(database).read_events(task.task_id)
     append_jsonl(path, {"event_id": event.event_id, "type": "system", "content": "冲突内容"})
     original = path.read_bytes()
     with pytest.raises(ProjectionError) as caught:
-        EventProjection(database).flush_task(task.task_id, through_seq=1)
+        EventProjection(database).flush_task(task.task_id, through_seq=2)
     assert isinstance(caught.value.__cause__, JsonlConflict)
     assert path.read_bytes() == original
-    assert EventStore(database).list_pending()[0].event.event_id == event.event_id
+    assert EventStore(database).list_pending()[0].event.event_id == first.event_id
 
 
 def test_process_exit_after_file_sync_before_database_ack_does_not_duplicate(fixture):
     database, tasks, task, path = fixture
+    task = tasks.save_plan(task.task_id, expected_version=1, plan="计划", budget=JsonObject(), steps=())
     code = """
 import os, sys
 from mo_harness.storage.database import Database
 from mo_harness.storage.event_projection import EventProjection
 from mo_harness.storage.event_store import EventStore
-def stop_before_ack(self, event_id):
+def stop_before_ack(self, event_ids):
     os._exit(73)
-EventStore.mark_delivered = stop_before_ack
-EventProjection(Database(sys.argv[1])).flush_task(sys.argv[2], through_seq=1)
+EventStore.mark_delivered_batch = stop_before_ack
+EventProjection(Database(sys.argv[1])).flush_task(sys.argv[2], through_seq=2)
 """
     with spawn(code, database.path, task.task_id) as child:
         stdout, stderr = child.communicate(timeout=10)
         assert child.returncode == 73, (stdout, stderr)
     original = path.read_bytes()
-    assert len(records(path)) == 1
-    assert len(EventStore(database).list_pending()) == 1
-    assert EventProjection(Database(database.path)).flush_task(task.task_id, through_seq=1) == 1
+    assert [entry["task_event"]["seq"] for entry in records(path)] == [1, 2]
+    assert len(EventStore(database).pending_for_task(task.task_id, through_seq=2)) == 2
+    assert EventProjection(Database(database.path)).flush_task(task.task_id, through_seq=2) == 2
     assert path.read_bytes() == original
     assert EventStore(database).list_pending() == ()
     assert tasks.get_task(task.task_id) == task
@@ -232,15 +249,17 @@ def test_archive_failure_preserves_log_and_pending_until_retry(fixture, monkeypa
 
 
 def test_complete_record_without_newline_is_reused_without_archiving(fixture):
-    database, _, task, path = fixture
+    database, tasks, task, path = fixture
+    tasks.save_plan(task.task_id, expected_version=1, plan="计划", budget=JsonObject(), steps=())
     projection = EventProjection(database)
-    item = EventStore(database).list_pending()[0]
-    entry = projection._entry(item)
-    encoded = json.dumps(entry, ensure_ascii=False).encode("utf-8")
+    page = EventStore(database).pending_for_task(task.task_id, through_seq=2)
+    entries = [projection._entry(item) for item in page]
+    encoded = json.dumps(entries[0], ensure_ascii=False).encode("utf-8")
     path.write_bytes(encoded)
-    assert projection.flush_task(task.task_id, through_seq=1) == 1
-    assert path.read_bytes() == encoded + b"\n"
-    assert records(path) == [entry]
+    # 第一行已经完整、尚未确认，批次只需修好换行并追加第二行。
+    assert projection.flush_task(task.task_id, through_seq=2) == 2
+    assert path.read_bytes().startswith(encoded + b"\n")
+    assert records(path) == entries
     assert not list(path.parent.glob(path.name + ".interrupted-*"))
 
 

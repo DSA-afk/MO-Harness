@@ -28,6 +28,7 @@ class OutboxItem:
     transcript_path: str
     attempts: int
     last_error_code: str | None
+    session_id: str
 
 
 def _text(name: str, value: str) -> None:
@@ -54,6 +55,23 @@ def _event_from_row(row: sqlite3.Row) -> TaskEvent:
         payload=JsonObject(row["payload_json"]),
         schema_version=row["schema_version"],
     )
+
+
+def validate_event_page(after_seq: int, limit: int = 100) -> None:
+    _limit(limit)
+    if type(after_seq) is not int or after_seq < 0:
+        raise ContractError("after_seq 必须是大于等于 0 的整数")
+
+
+def load_event_page(
+    connection: sqlite3.Connection, task_id: str, *, after_seq: int, limit: int = 100,
+) -> tuple[TaskEvent, ...]:
+    """在调用方核验的任务及游标范围内读取同一快照中的一页事件。"""
+    rows = connection.execute(
+        "SELECT * FROM task_events WHERE task_id = ? AND seq > ? ORDER BY seq LIMIT ?",
+        (task_id, after_seq, limit),
+    )
+    return tuple(_event_from_row(row) for row in rows)
 
 
 def append_event(
@@ -205,10 +223,7 @@ class EventStore:
     ) -> tuple[TaskEvent, ...]:
         """读取任务内游标之后的事件，不改变投递状态。"""
         _text("task_id", task_id)
-        _limit(limit)
-        if type(after_seq) is not int or after_seq < 0:
-            raise ContractError("after_seq 必须是大于等于 0 的整数")
-
+        validate_event_page(after_seq, limit)
         with self.database.read() as connection:
             task = connection.execute(
                 "SELECT 1 FROM tasks WHERE task_id = ?",
@@ -217,16 +232,7 @@ class EventStore:
             if task is None:
                 raise EventStoreError("任务不存在")
 
-            rows = connection.execute(
-                """
-                SELECT * FROM task_events
-                WHERE task_id = ? AND seq > ?
-                ORDER BY seq
-                    LIMIT ?
-                """,
-                (task_id, after_seq, limit),
-            ).fetchall()
-            return tuple(_event_from_row(row) for row in rows)
+            return load_event_page(connection, task_id, after_seq=after_seq, limit=limit)
 
     def list_pending(self, *, limit: int = 100) -> tuple[OutboxItem, ...]:
         """每个任务只返回最早一条尚未确认投递的事件。"""
@@ -235,7 +241,7 @@ class EventStore:
         with self.database.read() as connection:
             rows = connection.execute(
                 """
-                SELECT e.*, o.attempts, o.last_error_code, s.transcript_path
+                SELECT e.*, o.attempts, o.last_error_code, s.transcript_path, s.session_id
                 FROM outbox AS o
                          JOIN task_events AS e ON e.event_id = o.event_id
                          JOIN tasks AS t ON t.task_id = e.task_id
@@ -262,48 +268,39 @@ class EventStore:
                     transcript_path=row["transcript_path"],
                     attempts=row["attempts"],
                     last_error_code=row["last_error_code"],
+                    session_id=row["session_id"],
                 )
                 for row in rows
             )
 
     def mark_delivered(self, event_id: str) -> bool:
         """文件投递方完成核对后登记成功；重复确认返回 False。"""
-        _text("event_id", event_id)
+        return bool(self.mark_delivered_batch((event_id,)))
 
+    def mark_delivered_batch(self, event_ids: tuple[str, ...]) -> int:
+        """按文件已同步的顺序，在同一短写事务内确认一页事件。"""
+        for event_id in event_ids:
+            _text("event_id", event_id)
         with self.database.transaction() as connection:
-            current = _delivery_row(connection, event_id)
-            if current["delivered_at"] is not None:
-                return False
-
-            earlier = connection.execute(
-                """
-                SELECT 1
-                FROM task_events AS e
-                         JOIN outbox AS o ON o.event_id = e.event_id
-                WHERE e.task_id = ? AND e.seq < ?
-                  AND o.delivered_at IS NULL
-                    LIMIT 1
-                """,
-                (current["task_id"], current["seq"]),
-            ).fetchone()
-            if earlier is not None:
-                raise EventStoreError("不能越过尚未完成的较早事件")
-
-            connection.execute(
-                """
-                UPDATE outbox
-                SET attempts = attempts + 1,
-                    delivered_at = ?,
-                    last_error_code = NULL
-                WHERE event_id = ? AND delivered_at IS NULL
-                """,
-                (
-                    datetime.now(UTC).isoformat(timespec="microseconds"),
-                    event_id,
-                ),
-            )
-
-        return True
+            stamp = datetime.now(UTC).isoformat(timespec="microseconds")
+            confirmed = 0
+            for event_id in event_ids:
+                current = _delivery_row(connection, event_id)
+                if current["delivered_at"] is not None:
+                    continue
+                earlier = connection.execute(
+                    "SELECT 1 FROM task_events e JOIN outbox o USING(event_id) "
+                    "WHERE e.task_id = ? AND e.seq < ? AND o.delivered_at IS NULL LIMIT 1",
+                    (current["task_id"], current["seq"]),
+                ).fetchone()
+                if earlier is not None:
+                    raise EventStoreError("不能越过尚未完成的较早事件")
+                connection.execute(
+                    "UPDATE outbox SET attempts = attempts + 1, delivered_at = ?, last_error_code = NULL "
+                    "WHERE event_id = ? AND delivered_at IS NULL", (stamp, event_id),
+                )
+                confirmed += 1
+        return confirmed
 
     def mark_failed(self, event_id: str, *, error_code: str) -> bool:
         """记录一次失败结果，保留待投递状态，不保存原始异常正文。"""
@@ -360,7 +357,7 @@ class EventStore:
                 raise EventStoreError("任务或要求同步的事件位置不存在")
             rows = connection.execute(
                 """
-                SELECT e.*, o.attempts, o.last_error_code, s.transcript_path
+                SELECT e.*, o.attempts, o.last_error_code, s.transcript_path, s.session_id
                 FROM task_events AS e
                 JOIN outbox AS o ON o.event_id = e.event_id
                 JOIN tasks AS t ON t.task_id = e.task_id
@@ -378,6 +375,7 @@ class EventStore:
                     transcript_path=row["transcript_path"],
                     attempts=row["attempts"],
                     last_error_code=row["last_error_code"],
+                    session_id=row["session_id"],
                 )
                 for row in rows
             )

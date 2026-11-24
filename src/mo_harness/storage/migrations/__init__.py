@@ -9,7 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from importlib.resources import files
 from textwrap import indent
 
@@ -23,10 +23,10 @@ class Migration:
     version: int
     name: str
     statements: tuple[str, ...]
+    checksum: str = field(init=False, repr=False, compare=False)
 
-    @property
-    def checksum(self) -> str:
-        # 保留原算法及字段，不能因文件拆分改变已有迁移的身份。
+    def __post_init__(self) -> None:
+        # 迁移定义不可变，加载时算一次；数据库每次读写仍与库内历史逐项比对。
         body = json.dumps(
             {
                 "version": self.version,
@@ -37,7 +37,7 @@ class Migration:
             sort_keys=True,
             separators=(",", ":"),
         )
-        return hashlib.sha256(body.encode("utf-8")).hexdigest()
+        object.__setattr__(self, "checksum", hashlib.sha256(body.encode("utf-8")).hexdigest())
 
 
 # 显式登记版本，不自动扫描并执行目录中的任意 SQL 文件。
@@ -53,6 +53,9 @@ _MIGRATION_FILES = (
     (8, "file_checkpoints", "0008_file_checkpoints.sql"),
     (9, "background_sessions", "0009_background_sessions.sql"),
     (10, "background_worker", "0010_background_worker.sql"),
+    (11, "review_slots", "0011_review_slots.sql"),
+    (12, "workflows", "0012_workflows.sql"),
+    (13, "workflow_pairs", "0013_workflow_pairs.sql"),
 )
 
 # 第 1 版已经使用旧字符串格式计算过身份，必须保持兼容。

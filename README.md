@@ -116,7 +116,8 @@ mo-harness --cwd D:/path/to/project
 | `src/mo_harness/storage/` | 会话转录保存与历史读取。 |
 | `src/mo_harness/tools/` | 文件、命令、搜索、计划、网络与 Judge 工具。 |
 | `src/mo_harness/extensions/` | 子智能体、Skills、MCP 与 Jev 第二意见模块。 |
-| `src/mo_harness/interfaces/` | CLI、终端、Web、桌面外壳与文件预览。 |
+| [frontend/](frontend/) | Web 与桌面共用的前端。页面结构在 `index.html`，原生 ES 模块和样式分别在 `assets/js/`、`assets/styles/`。 |
+| `src/mo_harness/interfaces/` | CLI、终端、Web HTTP／WebSocket 服务、桌面窗口桥与文件预览接口。 |
 | `tests/`、`evals/` | 回归测试与推理评测用例。 |
 
 项目还提供 `mo-harness-jev` 用于第二意见与结果记录，`mo-harness-eval` 用于比较 `bare`、`playbooks`、`critic` 三种无工具推理分支。

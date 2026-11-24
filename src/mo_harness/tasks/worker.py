@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import json
 import os
 import sys
@@ -19,7 +20,7 @@ from mo_harness.extensions.mcp_client import (
 )
 from mo_harness.providers.client import OpenAICompatProvider, ProviderError
 from mo_harness.runtime.background_config import capture_runtime
-from mo_harness.runtime.loop import Session
+from mo_harness.runtime.loop import Session, default_hook_settings
 from mo_harness.runtime.recovery import RecoveryRequired
 from mo_harness.security import processes
 from mo_harness.security.hooks import BEFORE_TASK_COMPLETE, HookEngine
@@ -29,11 +30,16 @@ from mo_harness.security.windows_job import (
 from mo_harness.storage.database import Database
 from mo_harness.storage.execution_store import ExecutionStore
 from mo_harness.storage.jsonl_io import _locked
+from mo_harness.storage.managed_child_store import writer_workspace
 from mo_harness.storage.worker_store import (
+    dispatch_links, review_slot,
     ExecutionLost, OwnedDatabase, WorkerOwner, answer_human_approval,
     list_human_approvals, request_cancel,
 )
-from mo_harness.tasks.managed_agent import ManagedReviewTask
+from mo_harness.tasks.managed_agent import (
+    COORDINATOR_SYSTEM, WRITER_SYSTEM, ChildArtifactWrite, ForkSnapshotRejected,
+    ManagedReviewTask, ReviewQueued, structured_review,
+)
 from mo_harness.tasks.service import TaskService
 
 
@@ -78,6 +84,7 @@ class OwnedHooks(HookEngine):
             secret_env=original.secret_env,
         )
         self.permission_mode = original.permission_mode
+        self.offline = original.offline
         self.owner = owner
 
     async def run(self, event, **fields):
@@ -91,7 +98,9 @@ class OwnedHooks(HookEngine):
         self.owner.require() if event == "SessionEnd" else self.owner.action_check()
         self.owner.hook_started(event)
         result = await super()._run_one(registration, payload)
-        self.owner.hook_finished(event, result[1])
+        # 只记录受信任注册项的命令摘要，验收声明不能传入可执行命令文本。
+        digest = hashlib.sha256(registration.command.encode("utf-8")).hexdigest() if event == BEFORE_TASK_COMPLETE else None
+        self.owner.hook_finished(event, result[1], command_sha256=digest)
         return result
 
 class WaitingApprover:
@@ -164,20 +173,22 @@ async def run_one(database, args):
     task = service.get_task(args.session, args.task_id)
     # 只读首条提交事实。旧任务无验收路径，继续沿用普通轮次结束语义。
     submitted = service.events.read_events(task.task_id, limit=1)
-    json_artifact_path = (
-        submitted[0].payload.as_dict().get("json_artifact_path")
-        if submitted and submitted[0].event_type == "task_submitted"
-        else None
-    )
-    registered = service.tasks.get_session(args.session)
+    declaration = submitted[0].payload.as_dict() if submitted and submitted[0].event_type == "task_submitted" else {}
+    json_artifact_path = declaration.get("json_artifact_path")
+    acceptance_spec = declaration.get("acceptance_spec")
+    root_session = service.tasks.get_session(args.session)
     profile = service.get_profile(args.session)
     values = profile.as_dict()
     _restore_environment(values)
-    if capture_runtime(
-        Path(values["requested_cwd"]), values["model_id"],
-    ) != profile:
-        raise RuntimeError("后台配置已变化，停止执行；未采用当前新配置")
 
+    def verify_profile():
+        # 各进程领取前和装配完成后都复核，配置变化时尚未发出外部请求。
+        if capture_runtime(Path(values["requested_cwd"]), values["model_id"]) != profile:
+            raise RuntimeError("后台配置已变化，停止执行；未采用当前新配置")
+
+    verify_profile()
+
+    phase = getattr(args, "review_phase", None)
     owner = WorkerOwner.claim(
         database,
         args.session,
@@ -187,8 +198,14 @@ async def run_one(database, args):
         args.timeout,
         # 只传递本次启动身份；直接调用的旧 Namespace 可以没有该字段。
         worker_id=getattr(args, "worker_id", None),
+        phase=phase, invocation_id=getattr(args, "review_invocation", None),
     )
     execution = ExecutionStore(OwnedDatabase(owner))
+    # 子执行始终使用根的固定配置，独立会话只继承本次明确委派的目标和工具。
+    task = service.tasks.get_task(owner.task_id)
+    if owner.depth:
+        json_artifact_path = None
+        acceptance_spec = None
     session = None
     session_started = False
     cleanup_attempted = False
@@ -196,14 +213,22 @@ async def run_one(database, args):
     result = {"reason": "error", "text": ""}
     completion_hook = None
     stopping = False
-    local_deadline = time.monotonic() + args.timeout
+    waiting = None
+    child_result = None
+    original = None
+    with database.read() as connection:
+        remaining = max(0.0, owner.check(connection)["deadline"] - time.time())
+    local_deadline = time.monotonic() + remaining
 
     async def cleanup():
         nonlocal cleanup_ok, cleanup_attempted
         cleanup_attempted = True
         try:
             if session_started:
-                await session.close()
+                if waiting is None:
+                    await session.close()
+                else:
+                    await session.close("waiting_children")
             else:
                 # 配置尚未复核时只收资源，不启动 SessionEnd 等新外部活动。
                 steps = [
@@ -218,14 +243,62 @@ async def run_one(database, args):
             raise
 
     async def execute():
-        nonlocal session, session_started, completion_hook
+        nonlocal session, session_started, completion_hook, waiting, original, json_artifact_path
         settings = load_settings(config_dir() / "settings.toml")
         models = load_models([REPO_MODELS, config_dir() / "models.toml"])
         secrets = load_secrets()
         model = models[values["model_id"]]
         api_key_for(model, secrets)
+        owner.action_check()
+        provider = BudgetedProvider(OpenAICompatProvider(secrets), owner)
+        registered = root_session
+        if owner.review is not None:
+            # 检查直接父会话的委派身份。中间层恢复也必须再次匹配根的原调用。
+            link = owner.review
+            parent = service.tasks.get_session(link["parent_session"])
+            original = execution.get_invocation(link["invocation_id"])
+            identity = json.loads(link["payload_json"])
+            child_session = service.tasks.get_session(link["child_session"])
+            ref = Path("managed-agents") / (link["child_session"] + ".jsonl")
+            if (original is None or original.status.value != "running"
+                    or original.task_id != link["parent_id"] or original.attempt_id != link["parent_attempt"]
+                    or original.version != identity["running_version"] or original.input_hash != identity["input_hash"]
+                    or identity["model_id"] != model.id or original.final_input is None
+                    or identity["mode"] not in ("isolated", "fork")
+                    or identity["mode"] != original.final_input.as_dict().get("mode", "isolated")
+                    or owner.agent != original.final_input.as_dict()["subagent_type"]
+                    or identity["subagent_type"] != owner.agent or parent is None
+                    or identity["child_session_id"] != link["child_session"]
+                    or identity["transcript_ref"] != ref.as_posix() or child_session is None
+                    or child_session.parent_session_id != parent.session_id
+                    or Path(child_session.transcript_path) != Path(parent.transcript_path).parent / ref):
+                raise ExecutionLost("子复核与持久父调用、模型或转录身份不符")
+            verify_profile()
+            owner.action_check()
+            if owner.agent == "review":
+                review = ManagedReviewTask(owner, provider, model, parent)
+                return await review.execute_claimed_review(
+                    original, link["child_session"], ref,
+                    fork_identity=identity if identity["mode"] == "fork" else None,
+                )
+            if owner.agent not in {"coordinator", "writer"} or identity["mode"] != "isolated":
+                raise ExecutionLost("中间层角色或上下文模式不符")
+            if owner.agent == "writer":
+                # 工作目录源自父登记目录和程序分配的 UUID，独占创建防止接管既有同名目录。
+                work = writer_workspace(Path(parent.cwd), child_session.session_id)
+                if (not owner.allow_child_artifacts or Path(child_session.cwd) != work
+                        or Path(child_session.requested_cwd) != work):
+                    raise ExecutionLost("writer 工作区或根任务授权与登记信息不符")
+                work.mkdir(mode=0o700, parents=True, exist_ok=False)
+                json_artifact_path = "result.json"
+            registered = child_session
+
+        review = ManagedReviewTask(owner, provider, model, registered)
+        coordinator = owner.agent == "coordinator"
+        writer = owner.agent == "writer"
+        restricted = coordinator or writer
         mcp = None
-        if settings.mcp_enabled:
+        if settings.mcp_enabled and not restricted:
             files = [Path(p).expanduser() for p in settings.mcp_files]
             configs = load_server_configs(
                 files or default_mcp_files(Path(values["cwd"])),
@@ -234,60 +307,77 @@ async def run_one(database, args):
                 mcp = McpManager(configs, log_dir=config_dir() / "logs")
 
         transcript = Path(registered.transcript_path)
+        if (phase == "resume" or owner.continuation is not None) and not transcript.is_file():
+            raise ExecutionLost("原父会话转录缺失，停止委派恢复")
         resume = (
             {
                 "resume_from": transcript,
                 "resume_execution": execution,
-                "resume_session_id": args.session,
+                "resume_session_id": registered.session_id,
             }
             if transcript.exists()
             else {"registered_session": registered}
         )
         owner.action_check()
-        provider = BudgetedProvider(OpenAICompatProvider(secrets), owner)
         session = Session(
-            cwd=Path(values["requested_cwd"]),
-            model=model,
+            cwd=Path(registered.requested_cwd),
+            model=review.model if restricted else model,
             provider=provider,
             settings=settings,
             approver=WaitingApprover(owner),
             mcp=mcp,
             models=models,
             agents={},
+            tools={"Write": ChildArtifactWrite()} if writer else ({"Task": review} if coordinator else None),
+            skills={} if restricted else None,
+            commands={} if restricted else None,
+            system_prompt=WRITER_SYSTEM if writer else (COORDINATOR_SYSTEM if coordinator else None),
+            # writer 继承已经指纹校验的父项目 Hook 来源，工作目录仍是子目录。
+            hook_settings=(default_hook_settings(Path(values["cwd"])) if writer and not settings.hook_settings else None),
             execution_guard=owner.require,
             **resume,
         )
-        # agents={} 继续关闭普通委派。后台 Task 使用同一 owner、模型和预算。
+        # agents={} 关闭普通委派；一个纯 review 批次最多交给两个独立 Worker。
         # 替换的是尚未启动的引擎；新引擎自身仍是进程资源的真实 owner。
         session.hooks = OwnedHooks(session.hooks, owner)
         # 首批不开放未接入后台进程归属或独立模型额度的工具。
         session.tools.pop("Bash", None)
         session.tools.pop("Judge", None)
-        session.tools["Task"] = ManagedReviewTask(owner, provider, model, registered)
+        review.separate_worker = getattr(args, "dispatch_reviews", False)
+        if not writer:
+            review.parent_permissions = session.permissions
+            session.tools["Task"] = review
         try:
-            if (
-                capture_runtime(
-                    Path(values["requested_cwd"]),
-                    values["model_id"],
-                )
-                != profile
-            ):
-                raise RuntimeError("Worker 装配期间配置变化，未启动模型或扩展")
+            verify_profile()
             owner.action_check()
             session_started = True
-            await session.start()
-            goal = task.goal
-            if json_artifact_path is not None:
-                # 告知模型用户声明的路径。验收仍读取持久快照并独立检查实际产物。
-                quoted_path = json.dumps(json_artifact_path, ensure_ascii=False)
-                goal += f"\n\n必需产物：在工作区的 {quoted_path} 生成 UTF-8 JSON 文件。"
-            ended = await session.send(
-                goal,
-                execution=execution,
-                task_id=task.task_id,
-                attempt_id=owner.attempt_id,
-            )
-            if ended.reason == "done" and json_artifact_path is not None:
+            if owner.continuation is not None:
+                # 已提交的目标及配对结果在原转录中，恢复时不再发送一遍。
+                await session.connect_mcp()
+                ended = await session._send_bound(None, execution, task.task_id, owner.attempt_id,
+                                                  {"reason": "manual_pause", "turn": owner.continuation})
+            elif phase == "resume":
+                # 重建本进程的连接；逻辑会话仍是原来那一次。
+                await session.connect_mcp()
+                ended = await session.resume_review(
+                    execution=execution, task_id=task.task_id, attempt_id=owner.attempt_id,
+                )
+            else:
+                await session.start()
+                goal = task.goal
+                if json_artifact_path is not None:
+                    # 告知模型用户声明的路径。验收仍读取持久快照并独立检查实际产物。
+                    quoted_path = json.dumps(json_artifact_path, ensure_ascii=False)
+                    goal += f"\n\n必需产物：在工作区的 {quoted_path} 生成 UTF-8 JSON 文件。"
+                if acceptance_spec:
+                    goal += "\n\n提交时声明的验收条件：" + json.dumps(acceptance_spec, ensure_ascii=False)
+                ended = await session.send(
+                    goal,
+                    execution=execution,
+                    task_id=task.task_id,
+                    attempt_id=owner.attempt_id,
+                )
+            if ended.reason == "done" and (json_artifact_path is not None or acceptance_spec is not None):
                 # 只有声明验收条件的正常轮次才检查业务完成。
                 hooks = session.hooks
                 if not hooks.for_event(BEFORE_TASK_COMPLETE):
@@ -296,7 +386,7 @@ async def run_one(database, args):
                     # 先让此前已经启动的异步 Hook 收敛，再检查产物和执行事实。
                     await hooks.drain()
                     evidence = owner.preview_json_completion(
-                        json_artifact_path, session.permissions,
+                        json_artifact_path, session.permissions, acceptance_spec=acceptance_spec,
                     )
                     if not evidence["passed"]:
                         completion_hook = {"status": "not_run", "reason": evidence["reason"]}
@@ -324,6 +414,9 @@ async def run_one(database, args):
                                 "utf-8", errors="replace",
                             ).decode("utf-8")
             return ended
+        except ReviewQueued as handoff:
+            waiting = handoff
+            raise
         finally:
             await cleanup()
 
@@ -345,12 +438,24 @@ async def run_one(database, args):
                     stopping = True
                     operation.cancel()
         ended = await operation
-        reason = (
-            "timeout"
-            if stopping and time.monotonic() >= local_deadline
-            else ended.reason
-        )
-        result = {"reason": reason, "text": ended.text}
+        if owner.agent == "review":
+            child_result = ended
+        elif owner.agent in {"coordinator", "writer"} and ended.reason not in {"cancelled", "timeout"} and not stopping:
+            # 汇总文本归入根的原 Task；执行中断则交给下方的未知结果处理。
+            child_result = structured_review(task.session_id, ended.text, error=(
+                "" if ended.reason == "done" else (ended.text or ended.reason)
+            ))
+        else:
+            reason = (
+                "timeout"
+                if stopping and time.monotonic() >= local_deadline
+                else ended.reason
+            )
+            result = {"reason": reason, "text": ended.text}
+    except ReviewQueued:
+        result = {"reason": "waiting_children", "text": ""}
+    except ForkSnapshotRejected as error:
+        result = {"reason": "fork_snapshot_rejected", "text": str(error)}
     except asyncio.CancelledError:
         operation.cancel()
         try:
@@ -384,11 +489,25 @@ async def run_one(database, args):
         cleanup_ok = supervisor_job_is_alone(args.worker_id) and cleanup_ok
 
     # 失效执行者在这里也不能补写结果；持久旧实例保留给 Supervisor 核对。
+    if waiting is not None and result["reason"] == "waiting_children" and owner.yield_review(waiting, cleanup_ok):
+        return {"task_id": task.task_id, "task_status": "waiting_children", **result}
+    if owner.review is not None:
+        if child_result is not None and cleanup_ok:
+            status = owner.finish_review_child(
+                original, child_result, permissions=session.permissions if session else None,
+                completion_hook=completion_hook,
+            )
+            return {"task_id": task.task_id, "task_status": status, "reason": "review_delivered"}
+        # 只有快照校验的已知拒绝可沿用真实清理结论；其他无返回情形保留子槽。
+        owner.observe_stop()
+        if result["reason"] != "fork_snapshot_rejected":
+            cleanup_ok = False
+
     status = owner.finish(
-        result, cleanup_ok, json_artifact_path=json_artifact_path,
+        result, cleanup_ok, json_artifact_path=json_artifact_path, acceptance_spec=acceptance_spec,
         completion_hook=completion_hook,
         permissions=(
-            session.permissions if json_artifact_path is not None and session is not None
+            session.permissions if (json_artifact_path is not None or acceptance_spec is not None) and session is not None
             else None
         ),
     )
@@ -408,6 +527,9 @@ def main(argv=None):
         command.add_argument("--session", required=True)
     # 可选参数由 Supervisor 生成；手动运行 Worker 仍可省略。
     run.add_argument("--worker-id")
+    run.add_argument("--dispatch-reviews", action="store_true")
+    run.add_argument("--review-phase", choices=("child", "resume"))
+    run.add_argument("--review-invocation")
     # 仅由 Windows Supervisor 传入；普通直接 Worker 保留现有入口。
     run.add_argument(
         "--supervised",
@@ -442,16 +564,23 @@ def main(argv=None):
         else:
             # 复用已有跨进程锁原语；数据库真实路径使目录别名共用同一个锁。
             # 持锁覆盖执行与收尾，旧 Worker 仍活着时不能启动第二份执行。
+            slot = 0
+            if args.review_phase == "child":
+                with database.read() as connection:
+                    slot = review_slot(dispatch_links(connection, args.task_id), args.review_invocation)
             with _locked(
-                database.path.with_name(database.path.name + ".worker"),
+                database.path.with_name(database.path.name + (".worker.1" if slot else ".worker")),
                 0.1,
             ):
                 output = asyncio.run(run_one(database, args))
+            if args.worker_id is None:
+                # 直接领取的 Worker 自行同步；由 Supervisor 启动的各段在整轮收尾后统一同步。
+                TaskService(database).sync_finished_log(args.session, args.task_id)
         print(json.dumps(output, ensure_ascii=False, indent=2))
         return (
             0
             if args.command != "run"
-            or output["task_status"] in {"paused", "succeeded", "cancelled"}
+            or output["task_status"] in {"paused", "succeeded", "cancelled", "waiting_children", "queued"}
             else 1
         )
     except KeyboardInterrupt:

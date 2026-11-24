@@ -10,15 +10,19 @@ import signal
 import subprocess
 import sys
 import uuid
+from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 
 from mo_harness.storage.database import Database
+from mo_harness.storage.workflow_store import pairing
 from mo_harness.storage.jsonl_io import _locked
 from mo_harness.storage.managed_child_store import mark_review_children_unknown
 from contextlib import nullcontext
 from mo_harness.storage.task_store import TaskStoreError
 from mo_harness.security.windows_job import supervise_job
-from mo_harness.storage.worker_store import _move, request_cancel
+from mo_harness.storage.worker_store import (
+    _move, dispatch_links, request_cancel, review_links, review_parent_unknown, review_phase, review_slot,
+)
 from mo_harness.tasks.service import TaskService
 
 
@@ -91,6 +95,7 @@ def _review_unfinished(
     expected_worker_id: str | None = None,
     launcher_pid: int | None = None,
     returncode: int | None = None,
+    slot: int = 0,
 ):
     """调用方必须持有 Supervisor 锁和 Worker 锁。"""
     # Worker 锁证明此刻没有遵循同一协议的 Worker 正在执行或收尾。
@@ -100,7 +105,7 @@ def _review_unfinished(
             "SELECT r.*, t.status AS task_status, "
             "t.version AS actual_version "
             "FROM background_runs r JOIN tasks t USING(task_id) "
-            "WHERE r.finished_at IS NULL",
+            "WHERE r.finished_at IS NULL AND r.slot = ?", (slot,),
         ).fetchone()
         if row is None:
             return None
@@ -149,6 +154,7 @@ def _review_unfinished(
 
         # Worker 退出后，在核对父执行槽的同一事务处理遗留子任务。
         mark_review_children_unknown(connection, row["task_id"], row["attempt_id"])
+        review_parent_unknown(connection, row["task_id"], row["token"])
         # 不填 finished_at，不覆盖原结果，也不重置消耗账本。
         connection.execute(
             "UPDATE background_runs SET uncertain = 1 "
@@ -164,8 +170,10 @@ def _review_unfinished(
 
 def _queued_task(database: Database, args):
     task = TaskService(database).get_task(args.session, args.task_id)
-    if task.status.value != "queued":
-        raise TaskStoreError("Supervisor 只启动明确提交的 queued 任务")
+    with database.read() as connection:
+        links = review_links(connection, args.task_id)
+    if task.status.value != "queued" and not (task.status.value == "waiting_children" and links):
+        raise TaskStoreError("根任务没有可领取的后台执行或委派")
     return task
 
 
@@ -190,88 +198,119 @@ def start(database: Database, args):
 def run(database: Database, args):
     # 全库只允许一个 Supervisor 监护，锁覆盖启动、等待与退出核对。
     with _locked(_lock_path(database, "supervisor"), 0.1):
+        TaskService(database).get_task(args.session, args.task_id)
+        with _locked(_lock_path(database, "worker"), 0.1), _locked(_lock_path(database, "worker.1"), 0.1):
+            # 两把锁都空闲才能按无人持有的旧槽核对；一条未知不能遮住另一条。
+            old = [_review_unfinished(database, slot=slot) for slot in (0, 1)]
+        if any(old):
+            raise TaskStoreError("旧执行尚未收敛，已保持待核对")
+
         _queued_task(database, args)
-        with _locked(_lock_path(database, "worker"), 0.1):
-            old = _review_unfinished(database)
-        if old is not None:
-            raise TaskStoreError(
-                f"旧执行 {old['task_id']} 尚未收敛，已保持待核对"
-            )
-
-        worker_log = _log_path(database, "worker")
-        # 启动前固定身份，保留到本次退出核对，不从后来读取的记录反推。
-        worker_id = uuid.uuid4().hex
-
-        child = None
-        try:
-            # Job 必须先创建，实际 Worker 加入成功后才允许领取任务。
-            # 非 Windows 保留现有执行路径，不据此宣称其进程树已受保护。
-            with supervise_job(worker_id) if os.name == "nt" else nullcontext():
-                child = _spawn(
-                    _command(
-                        "mo_harness.tasks.worker",
-                        database,
-                        args,
-                        worker_id=worker_id,
-                    ),
-                    worker_log,
-                    detached=False,
-                )
-                cancel_key = f"supervisor-{uuid.uuid4().hex}"
-                cancel_requested = False
-
-                # 始终等待本次创建的 Process 对象，不重新按 PID 接管进程。
-                while True:
+        # 首次启动或从已提交的等待点重启。只有上段进程、Job、锁都收尾才再选段。
+        while True:
+            with database.read() as connection:
+                links = dispatch_links(connection, args.task_id)
+            ready = [link for link in links if review_phase(link) == "child"]
+            if len(ready) == 2:
+                # 每个启动器仍持有自己的 Job、进程句柄和槽锁。主线程处理终端取消。
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    futures = [pool.submit(_run_worker, database, args, "child", r["invocation_id"],
+                                           review_slot(links, r["invocation_id"])) for r in ready]
                     try:
-                        returncode = child.wait(timeout=1.0)
-                        break
-                    except subprocess.TimeoutExpired:
-                        continue
+                        wait(futures)
                     except KeyboardInterrupt:
-                        # 首次中断转成持久取消；后续中断不反复打断同一收尾。
-                        signal.signal(signal.SIGINT, signal.SIG_IGN)
-                        if not cancel_requested:
-                            task = TaskService(database).get_task(
+                        request_cancel(database, args.session, args.task_id, f"supervisor-{uuid.uuid4().hex}")
+                    outcomes = [f.result() for f in futures]
+                outcome = next((r for r in outcomes if r["worker_returncode"]), outcomes[-1])
+                outcome["task_status"] = TaskService(database).get_task(args.session, args.task_id).status.value
+            else:
+                link = ready[0] if ready else (links[0] if links else None)
+                phase = review_phase(link)
+                if links and phase is None:
+                    if link["parent_status"] == "cancelled":
+                        return {"task_id": args.task_id, "task_status": "cancelled", "worker_returncode": 0}
+                    raise TaskStoreError("等待批次缺少可领取的委派或完整的恢复依据")
+                invocation_id = link["invocation_id"] if phase else None
+                with database.read() as connection:
+                    stage_pair = pairing(connection, args.task_id) if phase is None else None
+                slot = review_slot(links, invocation_id) if phase == "child" else (stage_pair["slot"] if stage_pair else 0)
+                outcome = _run_worker(database, args, phase, invocation_id, slot,
+                                      resume_parent=link["parent_id"] if phase == "resume" else None)
+            if outcome["worker_returncode"] != 0 or outcome["task_status"] not in {"waiting_children", "queued"}:
+                return outcome
+
+
+def _run_worker(database, args, phase, invocation_id, slot=0, *, resume_parent=None):
+    worker_log = _log_path(database, "worker")
+    # 启动前固定身份，保留到本次退出核对，不从后来读取的记录反推。
+    worker_id = uuid.uuid4().hex
+
+    child = None
+    try:
+        # Job 必须先创建，实际 Worker 加入成功后才允许领取任务。
+        # 非 Windows 保留现有执行路径，不据此宣称其进程树已受保护。
+        with supervise_job(worker_id) if os.name == "nt" else nullcontext():
+            command = _command("mo_harness.tasks.worker", database, args, worker_id=worker_id)
+            command.append("--dispatch-reviews")
+            if phase is not None:
+                command.extend(["--review-phase", phase, "--review-invocation", invocation_id])
+            child = _spawn(command, worker_log, detached=False)
+            cancel_key = f"supervisor-{uuid.uuid4().hex}"
+            cancel_requested = False
+
+            # 始终等待本次创建的 Process 对象，不重新按 PID 接管进程。
+            while True:
+                try:
+                    returncode = child.wait(timeout=1.0)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+                except KeyboardInterrupt:
+                    # 首次中断转成持久取消；后续中断不反复打断同一收尾。
+                    signal.signal(signal.SIGINT, signal.SIG_IGN)
+                    if not cancel_requested:
+                        task = TaskService(database).get_task(
+                            args.session,
+                            args.task_id,
+                        )
+                        if task.status.value in {"queued", "running", "waiting_children"}:
+                            request_cancel(
+                                database,
                                 args.session,
                                 args.task_id,
+                                cancel_key,
                             )
-                            if task.status.value in {"queued", "running"}:
-                                request_cancel(
-                                    database,
-                                    args.session,
-                                    args.task_id,
-                                    cancel_key,
-                                )
-                            cancel_requested = True
-            # 离开 Job 范围时先终止剩余成员并确认归零，再核对持久旧槽。
-        finally:
-            if child is not None:
-                # 启动器可能在 Job 外；它只负责等待实际 Python。
-                # Job 收尾之后再有界回收原 Popen，异常时也不永久卡在 __exit__。
-                try:
-                    child.wait(timeout=5.0)
-                except subprocess.TimeoutExpired:
-                    child.kill()
-                    child.wait(timeout=5.0)
-        # 子进程已退出仍不等于副作用已确认。
-        # 正常 Worker 已自行提交终态；未完成记录只进入核对。
-        with _locked(_lock_path(database, "worker"), 0.1):
-            _review_unfinished(
-                database,
-                expected_task=args.task_id,
-                # 仍先等待原 Popen 对象退出并取得 Worker 锁，再核对固定身份。
-                expected_worker_id=worker_id,
-                launcher_pid=child.pid,
-                returncode=returncode,
-            )
+                        cancel_requested = True
+        # 离开 Job 范围时先终止剩余成员并确认归零，再核对持久旧槽。
+    finally:
+        if child is not None:
+            # 启动器可能在 Job 外；它只负责等待实际 Python。
+            # Job 收尾之后再有界回收原 Popen，异常时也不永久卡在 __exit__。
+            try:
+                child.wait(timeout=5.0)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait(timeout=5.0)
+    # 子进程已退出仍不等于副作用已确认。
+    # 正常 Worker 已自行提交终态；未完成记录只进入核对。
+    with _locked(_lock_path(database, "worker.1" if slot else "worker"), 0.1):
+        _review_unfinished(
+            database,
+            expected_task=f"review-{invocation_id}" if phase == "child" else (resume_parent or args.task_id),
+            # 仍先等待原 Popen 对象退出并取得 Worker 锁，再核对固定身份。
+            expected_worker_id=worker_id,
+            launcher_pid=child.pid,
+            returncode=returncode,
+            slot=slot,
+        )
 
-        task = TaskService(database).get_task(args.session, args.task_id)
-        return {
-            "task_id": args.task_id,
-            "task_status": task.status.value,
-            "worker_returncode": returncode,
-            "worker_log": str(worker_log),
-        }
+    task = TaskService(database).get_task(args.session, args.task_id)
+    return {
+        "task_id": args.task_id,
+        "task_status": task.status.value,
+        "worker_returncode": returncode,
+        "worker_log": str(worker_log),
+    }
 
 
 def positive(value: str) -> int:
@@ -301,6 +340,9 @@ def main(argv=None):
             if args.command == "start"
             else run(database, args)
         )
+        if args.command == "run":
+            # 全部子进程及执行锁已经收尾。投递失败只留待补投，不改变任务退出结论。
+            TaskService(database).sync_finished_log(args.session, args.task_id)
         print(json.dumps(output, ensure_ascii=False, indent=2))
         if args.command == "start":
             return 0

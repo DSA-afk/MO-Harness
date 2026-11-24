@@ -154,6 +154,7 @@ def test_http_access_scope_retry_and_queued_cancel(prepared, monkeypatch):
             assert conflict.status_code == 409
             wrong = BASE + f"/sessions/{original_session}/tasks/{f.task_id}"
             assert (await client.get(wrong)).status_code == 409
+            assert (await client.get(wrong + "/snapshot")).status_code == 409
             before = await client.get(path + "/events")
             assert before.headers["cache-control"] == "no-store"
             cursor = before.json()["next_after_seq"]
@@ -161,13 +162,22 @@ def test_http_access_scope_retry_and_queued_cancel(prepared, monkeypatch):
             assert receipt.status_code == 202
             repeated = await client.post(path + "/cancel", json={"request_key": "cancel-http"})
             assert repeated.json() == receipt.json()
-            assert (await client.get(path)).json()["status"] == "cancelled"
-            events = (await client.get(path + f"/events?after_seq={cursor}")).json()
-            assert [event["event_type"] for event in events["events"]] == [
+            # 用页面入口实际计数：状态、终态事件与审批只能来自同一个 SQLite 读事务。
+            reads = []
+            original_read = Database.read
+            def counted_read(database):
+                reads.append(database.path)
+                return original_read(database)
+            with monkeypatch.context() as scoped:
+                scoped.setattr(Database, "read", counted_read)
+                snapshot = (await client.get(path + f"/snapshot?after_seq={cursor}")).json()
+            assert reads == [f.database.path]
+            assert snapshot["task"]["status"] == "cancelled" and snapshot["approvals"] == []
+            assert [event["event_type"] for event in snapshot["events"]] == [
                 "background_cancel_requested", "background_cancel_completed",
             ]
-            assert events["events"][0]["payload"]["source"] == "background_web"
-            empty = await client.get(path + f"/events?after_seq={events['next_after_seq']}")
+            assert snapshot["events"][0]["payload"]["source"] == "background_web"
+            empty = await client.get(path + f"/events?after_seq={snapshot['next_after_seq']}")
             assert empty.json()["events"] == []
             refused = await client.post(path + "/start", json={
                 "max_requests": 3, "token_limit": 3 * CONTEXT_WINDOW, "timeout": 30,
@@ -175,6 +185,11 @@ def test_http_access_scope_retry_and_queued_cancel(prepared, monkeypatch):
             assert refused.status_code == 409
             with f.database.read() as connection:
                 assert connection.execute("SELECT COUNT(*) FROM background_runs").fetchone()[0] == 0
+                # 未启动 Worker 的取消也应由取消入口确认全部已提交事件的日志投递。
+                assert connection.execute(
+                    "SELECT count(*) FROM task_events e JOIN outbox o USING(event_id) "
+                    "WHERE e.task_id = ? AND o.delivered_at IS NULL", (f.task_id,),
+                ).fetchone()[0] == 0
     asyncio.run(scenario())
 
 
@@ -200,7 +215,7 @@ def test_http_detached_execution_reconnect_and_bound_approval(prepared, monkeypa
             deadline = asyncio.get_running_loop().time() + 10
             questions = []
             while asyncio.get_running_loop().time() < deadline:
-                questions = (await client.get(path + "/approvals")).json()["approvals"]
+                questions = (await client.get(path + f"/snapshot?after_seq={cursor}")).json()["approvals"]
                 if questions:
                     break
                 await asyncio.sleep(0.05)
@@ -216,8 +231,9 @@ def test_http_detached_execution_reconnect_and_bound_approval(prepared, monkeypa
             assert retry.status_code == 200 and retry.json()["created"] is False
             assert (await client.post(approval_path, json={"allowed": False})).status_code == 409
             assert worker.wait(10) and supervisor.wait(10)
-            assert (await client.get(path)).json()["status"] == "paused"
-            events = (await client.get(path + f"/events?after_seq={cursor}")).json()["events"]
+            snapshot = (await client.get(path + f"/snapshot?after_seq={cursor}")).json()
+            assert snapshot["task"]["status"] == "paused" and snapshot["approvals"] == []
+            events = snapshot["events"]
             assert all(event["seq"] > cursor and event["task_id"] == f.task_id for event in events)
             # Hook 和人工审批共用事件类型；只核对本次人工审批的稳定 ID。
             completed = [

@@ -5,6 +5,7 @@ from copy import deepcopy
 from datetime import UTC, datetime
 import hashlib
 import json
+from pathlib import Path
 
 import pytest
 
@@ -119,6 +120,28 @@ def checkpoint_row(execution, invocation_id):
 def access(session, task):
     return {"session_id": session.transcript.session_id,
             "task_id": task.task_id, "permissions": session.permissions}
+
+
+def test_edit_keeps_external_change_after_counting_matches(prepared, monkeypatch):
+    root, run, _ = prepared
+    target = root / "changing.txt"
+    target.write_text("alpha", encoding="utf-8")
+    read_text = Path.read_text
+
+    def change_after_read(path, *args, **kwargs):
+        text = read_text(path, *args, **kwargs)
+        # Read 使用 errors="replace"；在 Edit 首次读到唯一匹配后模拟外部编辑。
+        if path == target and "errors" not in kwargs and text == "alpha":
+            target.write_text("alpha alpha", encoding="utf-8")
+        return text
+
+    monkeypatch.setattr(Path, "read_text", change_after_read)
+    with pytest.raises(checkpoints.FileCheckpointError, match="Edit 源文本在读取后已变化"):
+        run([
+            ("Read", {"file_path": target.name}),
+            ("Edit", {"file_path": target.name, "old_string": "alpha", "new_string": "beta"}),
+        ])
+    assert target.read_bytes() == b"alpha alpha"
 
 
 def test_send_tracks_real_edit_write_and_rewinds_bytes_in_reverse_order(prepared):
