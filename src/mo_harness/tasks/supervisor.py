@@ -21,7 +21,7 @@ from contextlib import nullcontext
 from mo_harness.storage.task_store import TaskStoreError
 from mo_harness.security.windows_job import supervise_job
 from mo_harness.storage.worker_store import (
-    _move, dispatch_links, request_cancel, review_links, review_parent_unknown, review_phase, review_slot,
+    _move, check_start_limits, dispatch_links, request_cancel, review_links, review_parent_unknown, review_phase, review_slot,
 )
 from mo_harness.tasks.service import TaskService
 
@@ -170,6 +170,7 @@ def _review_unfinished(
 
 def _queued_task(database: Database, args):
     task = TaskService(database).get_task(args.session, args.task_id)
+    check_start_limits(task.budget.as_dict(), args.max_requests, args.token_limit, args.timeout)
     with database.read() as connection:
         links = review_links(connection, args.task_id)
     if task.status.value != "queued" and not (task.status.value == "waiting_children" and links):

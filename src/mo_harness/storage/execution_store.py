@@ -21,6 +21,7 @@ from mo_harness.tasks.models import (
     ContractError,
     InvocationStatus,
     JsonObject,
+    RecoveryCapability,
     TaskStatus,
     ToolInvocation,
 )
@@ -74,6 +75,7 @@ def _invocation_from_row(row: sqlite3.Row) -> ToolInvocation:
         task_id=row["task_id"],
         attempt_id=row["attempt_id"],
         tool_name=row["tool_name"],
+        recovery_capability=RecoveryCapability(row["recovery_capability"]),
         status=InvocationStatus(row["status"]),
         final_input=final_input,
         input_hash=row["input_hash"],
@@ -226,6 +228,7 @@ class ExecutionStore:
                     or saved.attempt_id != invocation.attempt_id
                     or saved.logical_operation_id != invocation.logical_operation_id
                     or saved.tool_name != invocation.tool_name
+                    or saved.recovery_capability != invocation.recovery_capability
                     or JsonObject(existing["proposed_input_json"]) != proposed_input
                 ):
                     raise ExecutionConflict("调用 ID 已绑定不同的身份或原始参数")
@@ -282,8 +285,8 @@ class ExecutionStore:
                 INSERT INTO tool_invocations (
                     invocation_id, logical_operation_id,
                     task_id, attempt_id, tool_name, proposed_input_json,
-                    status, version, schema_version, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, 'proposed', 1, ?, ?)
+                    status, version, schema_version, created_at, recovery_capability
+                ) VALUES (?, ?, ?, ?, ?, ?, 'proposed', 1, ?, ?, ?)
                 """,
                 (
                     invocation.invocation_id,
@@ -294,6 +297,7 @@ class ExecutionStore:
                     proposed_input.text,
                     invocation.schema_version,
                     now.isoformat(timespec="microseconds"),
+                    invocation.recovery_capability.value,
                 ),
             )
 
@@ -701,6 +705,9 @@ class ExecutionStore:
                         "invocation_version": row["invocation_version"],
                         "input_hash": row["input_hash"],
                         "stage": row["stage"],
+                        # 事件只公开实际布尔结论；Hook 的自由文本正文留在绑定的审批表。
+                        **{key: value for key, value in result.as_dict().items()
+                           if key in {"allowed", "blocked", "request_allowed"} and type(value) is bool},
                     },
                     ensure_ascii=False,
                 )),
@@ -856,9 +863,11 @@ class ExecutionStore:
                         "invocation_version": updated.version,
                         "input_hash": current.input_hash,
                         "permission_mode": permission_mode,
-                        "policy": {"verdict": policy.verdict, "reason": policy.reason},
-                        "pretool": pretool.as_dict(),
-                        "decision": {"verdict": decision.verdict, "reason": decision.reason},
+                        "policy": {"verdict": policy.verdict},
+                        # 前置 Hook 的解释可能携带参数正文。持久授权审计只投影参与判定的字段。
+                        "pretool": {key: value for key, value in pretool.as_dict().items()
+                                    if key in {"blocked", "permission", "hooks_may_approve"}},
+                        "decision": {"verdict": decision.verdict},
                         "approval_ids": list(approval_ids),
                     },
                     ensure_ascii=False,

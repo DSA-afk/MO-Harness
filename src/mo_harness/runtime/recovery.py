@@ -14,7 +14,16 @@ from mo_harness.storage.execution_store import (
 from mo_harness.storage.jsonl_io import _locked
 from mo_harness.storage.task_store import TaskStore
 from mo_harness.storage.transcript import compacted_view, iter_message_records
-from mo_harness.tasks.models import InvocationStatus, JsonObject
+from mo_harness.tasks.models import InvocationStatus, JsonObject, RecoveryCapability
+
+
+_RECOVERY_HINTS = {
+    RecoveryCapability.REREAD: "可在重新授权后发起一次新的读取，当前内容不能证明原读取结果",
+    RecoveryCapability.FILE_CHECKPOINT: "核对本次调用的文件快照、写入哈希及当前文件",
+    RecoveryCapability.CHILD_RESULT: "核对原委派的子任务和已登记结果，不能重复委派",
+    RecoveryCapability.EXTERNAL_IDEMPOTENT: "仅使用已登记的幂等键和原逻辑操作核对外部结果",
+    RecoveryCapability.MANUAL_REVIEW: "缺少可自动核对的能力，须人工确认原操作",
+}
 
 class RecoveryRequired(ExecutionStoreError):
     """保留可观察历史及核对依据，在构造 Session 时阻止继续执行。"""
@@ -101,6 +110,7 @@ def _recover_records(
     seen: set[tuple[str, str]] = set()
     uuids: set[str] = set()
     messages: list[Message] = []
+    boundaries = set()
     # 已有工具配对消息也不能掩盖尚未确认的文件写入或显式回退。
     pending_files = connection.execute(
         "SELECT f.invocation_id, f.state FROM file_checkpoints AS f "
@@ -131,7 +141,7 @@ def _recover_records(
         last_uuid = message_uuid
         if entry.get("isCompactSummary"):
             # 摘要只裁剪模型视图；此前发现的未知操作仍阻止继续。
-            messages = compacted_view(messages, entry, message)
+            messages = compacted_view(messages, entry, message, boundaries)
             continue
         messages.append(message)
         calls = message.tool_uses() if message.role == "assistant" else []
@@ -236,7 +246,8 @@ def _recover_records(
                 ):
                     raise ExecutionStoreError("已完成调用缺少真实结果")
                 issues.append(
-                    f"{label}：状态 {invocation.status.value}，尚无确认工具结果"
+                    f"{label}：状态 {invocation.status.value}，尚无确认工具结果；"
+                    f"{_RECOVERY_HINTS[invocation.recovery_capability]}"
                 )
                 results.append(
                     tool_result_block(

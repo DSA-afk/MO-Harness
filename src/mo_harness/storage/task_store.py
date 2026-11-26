@@ -38,6 +38,29 @@ class VersionConflict(TaskStoreError):
     """调用方提供的版本已经过期。"""
 
 
+class TaskQueueFull(TaskStoreError):
+    """新任务没有取得队列位置，调用方可等候再提交。"""
+
+
+MAX_PENDING_TASKS = 128
+DELEGATION_RESERVE = 4  # 两个受控 Worker 各可一次委派两个子任务。
+
+
+def require_queue_slot(connection: sqlite3.Connection, *, delegated: bool = False) -> None:
+    # 由新增任务的 BEGIN IMMEDIATE 事务调用。可能恢复到 queued 的已接受工作继续占位。
+    limit = MAX_PENDING_TASKS if delegated else MAX_PENDING_TASKS - DELEGATION_RESERVE
+    occupied = connection.execute(
+        "SELECT count(*) FROM (SELECT 1 FROM tasks t WHERE t.status IN "
+        "('queued','running','waiting_approval','waiting_children','recovering') OR "
+        "(t.status='paused' AND (SELECT e.event_type FROM task_events e WHERE e.task_id=t.task_id "
+        "AND e.event_type IN ('background_paused_before_claim','background_paused_at_boundary',"
+        "'background_turn_finished') ORDER BY e.seq DESC LIMIT 1) IN "
+        "('background_paused_before_claim','background_paused_at_boundary')) LIMIT ?)", (limit,),
+    ).fetchone()[0]
+    if occupied >= limit:
+        raise TaskQueueFull("任务队列已满，请在已有任务完成或取消后重试")
+
+
 @dataclass(frozen=True, slots=True)
 class TaskSubmission:
     # created=False 表示复用了原请求对应的任务，不是新建任务。
@@ -486,6 +509,7 @@ class TaskStore:
 
                 root_task_id = root.task_id
 
+            require_queue_slot(connection)
             now = datetime.now(UTC)
             task = TaskState(
                 task_id=task_id,

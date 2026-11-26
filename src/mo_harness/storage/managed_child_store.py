@@ -10,7 +10,7 @@ from pathlib import Path
 
 from mo_harness.storage.database import Database
 from mo_harness.storage.event_store import append_event
-from mo_harness.storage.task_store import TaskStoreError
+from mo_harness.storage.task_store import TaskStoreError, require_queue_slot
 from mo_harness.tasks.models import JsonObject, SessionRecord, TaskStatus, ToolInvocation
 from mo_harness.tasks.state_machine import validate_task_transition
 from mo_harness.tools.base import ToolResult
@@ -112,6 +112,7 @@ def queue_review_child(
             cwd = requested_cwd = str(writer_workspace(Path(parent.cwd), child_session_id))
 
         # 子会话独立登记；子 Worker 通过根会话复核后台配置，不另签独立配置。
+        require_queue_slot(connection, delegated=True)
         transcript_path = Path(parent.transcript_path).parent / transcript_ref
         connection.execute(
             "INSERT INTO sessions (session_id, requested_cwd, cwd, transcript_path, "

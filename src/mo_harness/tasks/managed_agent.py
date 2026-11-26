@@ -18,6 +18,7 @@ from mo_harness.providers.request_policy import request_chunks
 from mo_harness.storage.execution_store import ExecutionStore, ExecutionStoreError
 from mo_harness.storage.jsonl_io import JsonlWriteError
 from mo_harness.storage.managed_child_store import begin_queued_review, queue_review_child, writer_workspace
+from mo_harness.storage.task_store import TaskQueueFull
 from mo_harness.storage.transcript import Transcript
 from mo_harness.storage.worker_store import ReviewRequestBlocked
 from mo_harness.tasks.fork import capture_review_fork, load_review_fork
@@ -198,15 +199,14 @@ class ManagedReviewTask(Tool):
         fork = capture_review_fork(execution, self.parent, invocation) if mode == "fork" else None
 
         # 先登记委派。即使此刻进程退出，也能找到尚未开始的子任务。
-        queue_review_child(
-            execution.database,
-            invocation,
-            self.parent,
-            child_id,
-            transcript_ref,
-            self.model.id,
-            fork=fork,
-        )
+        try:
+            queue_review_child(
+                execution.database, invocation, self.parent, child_id,
+                transcript_ref, self.model.id, fork=fork,
+            )
+        except TaskQueueFull as error:
+            # 入队事务已回滚，子请求未发出；执行器可将确定的失败与原 Task 配对。
+            return ToolResult(str(error), True)
 
         if fork is not None:
             # 子任务已登记，父仍持槽。快照写入失败会中止交接，不会启动子模型。

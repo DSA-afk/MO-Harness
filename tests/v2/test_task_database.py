@@ -79,6 +79,23 @@ def test_review_slot_upgrade_preserves_unknown_legacy_worker(tmp_path, monkeypat
             )
 
 
+def test_upgrade_refuses_live_worker_lock(tmp_path, monkeypatch):
+    from mo_harness.storage.jsonl_io import _locked
+
+    database = Database(tmp_path / "upgrade.db")
+    with monkeypatch.context() as old:
+        old.setattr(module, "_MIGRATIONS", module._MIGRATIONS[:11])
+        database.initialize()
+    backups = tmp_path / "backups"
+    with _locked(database.path.with_name("upgrade.db.worker"), 1):
+        with pytest.raises(DatabaseError, match="持有运行锁"):
+            database.initialize(backup_dir=backups)
+    assert not backups.exists()
+    backup = database.initialize(backup_dir=backups)
+    with sqlite3.connect(backup) as saved:
+        assert saved.execute("SELECT max(version) FROM schema_migrations").fetchone()[0] == 11
+
+
 def test_initialize_reopen_and_commit_with_escaped_path(tmp_path):
     path = tmp_path / "子目录" / "任务库 #1.sqlite3"
     database = Database(path)

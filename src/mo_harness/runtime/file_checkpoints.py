@@ -1,4 +1,4 @@
-"""受控 Write／Edit 的文件事实及显式单文件回退；不注册为模型工具。"""
+"""受控 Write／Edit 的文件事实、逐项回退与人工核对。"""
 
 from __future__ import annotations
 
@@ -378,10 +378,11 @@ def preview_file_checkpoint(
             "WHERE path = ? AND seq > ? AND state != 'restored' ORDER BY seq DESC LIMIT 1",
             (str(path), row["seq"]),
         ).fetchone()
-    matches = (
-        row["written_hash"] is not None
-        and _digest(_read(path, permissions)) == row["written_hash"]
-    )
+        start = connection.execute("SELECT MAX(seq) FROM task_events WHERE task_id=? AND "
+            "event_type='file_restore_started' AND json_extract(payload_json,'$.invocation_id')=?",
+            (task_id, invocation_id)).fetchone()[0]
+    current_hash = _digest(_read(path, permissions))
+    matches = row["written_hash"] is not None and current_hash == row["written_hash"]
     return {
         "invocation_id": invocation_id, "state": row["state"],
         "relative_path": path.relative_to(permissions.project).as_posix(),
@@ -395,12 +396,75 @@ def preview_file_checkpoint(
         ),
         "generated_at": row["written_at"],
         "matches_current": matches,
+        "matches_before": current_hash == row["before_hash"], "restore_started_seq": start,
         "can_restore": (
             row["state"] == "written" and result is not None
             and invocation.status == InvocationStatus.SUCCEEDED and matches and later is None
         ),
         "blocked_by": None if later is None else later[0],
     }
+
+
+def reconcile_file_restore(execution, invocation_id, *, session_id, task_id, permissions,
+                           started_seq, observed, note, actor, source):
+    """显式人工判定中断的一次回退。只记录状态和依据，绝不触碰文件内容。"""
+    if type(started_seq) is not int or started_seq <= 0 or observed not in {"written", "restored"} or not note.strip():
+        raise FileCheckpointError("核对需要回退开始序号、人工确认的状态和现场依据")
+    args = dict(session_id=session_id, task_id=task_id, permissions=permissions)
+    invocation, path, row, result = _load(execution, invocation_id, session_id, task_id, permissions)
+    if result is None or invocation.status != InvocationStatus.SUCCEEDED:
+        raise FileCheckpointError("原写入没有确认结果，不能使用回退核对入口")
+    with execution.database.transaction() as db:
+        start = db.execute("SELECT MAX(seq) FROM task_events WHERE task_id=? AND "
+            "event_type='file_restore_started' AND json_extract(payload_json,'$.invocation_id')=?",
+            (task_id, invocation_id)).fetchone()[0]
+        if start != started_seq:
+            raise FileCheckpointError("回退尝试身份已变化，请重新预览")
+        prior = db.execute("SELECT payload_json FROM task_events WHERE task_id=? AND event_type='file_restore_reconciled' "
+            "AND json_extract(payload_json,'$.invocation_id')=? AND json_extract(payload_json,'$.started_seq')=?",
+            (task_id, invocation_id, start)).fetchone()
+        if prior is not None:
+            saved = json.loads(prior[0])
+            if (saved["observed"], saved["note"]) != (observed, note):
+                raise FileCheckpointError("这次人工核对已经有另一结论")
+        else:
+            if row["state"] != "restoring" or db.execute(
+                    "SELECT 1 FROM file_checkpoints WHERE path=? AND seq>? AND state!='restored'",
+                    (str(path), row["seq"])).fetchone():
+                raise FileCheckpointError("仅能核对最新且仍待确认的回退")
+            expected = row["before_hash"] if observed == "restored" else row["written_hash"]
+            if _digest(_read(path, permissions)) != expected:
+                raise FileCheckpointError("文件当前内容与人工结论不符，保留待核对状态")
+            if db.execute("UPDATE file_checkpoints SET state=? WHERE invocation_id=? AND state='restoring'",
+                          (observed, invocation_id)).rowcount != 1:
+                raise FileCheckpointError("文件回退状态已变化")
+            _event(db, invocation, "file_restore_reconciled", observed=observed, note=note, actor=actor,
+                   source=source, started_seq=started_seq)
+    return preview_file_checkpoint(execution, invocation_id, **args)
+
+
+def rewind_file_selection(execution, invocation_ids, *, session_id, task_id, permissions, restore=False):
+    """同一任务的显式选择按写入逆序逐个提交；重试跳过已完成项。"""
+    if not invocation_ids or len(set(invocation_ids)) != len(invocation_ids):
+        raise FileCheckpointError("请选择不重复的受控写入调用")
+    args = dict(session_id=session_id, task_id=task_id, permissions=permissions)
+    with execution.database.read() as db:
+        order = [r[0] for r in db.execute("SELECT f.invocation_id FROM file_checkpoints f "
+            "JOIN tool_invocations i USING(invocation_id) WHERE i.task_id=? ORDER BY f.seq DESC", (task_id,))
+                 if r[0] in invocation_ids]
+    if len(order) != len(invocation_ids):
+        raise FileCheckpointError("所选快照不完整或不属于此任务")
+    # 写入前核验每一项归属和权限。更晚的同路径操作也在清单时，旧项会在实际轮到时再核验哈希。
+    items = [preview_file_checkpoint(execution, i, **args) for i in order]
+    if not restore:
+        return items
+    for item in items:
+        if item["state"] == "restored":
+            continue
+        if item["state"] != "written" or (not item["can_restore"] and item["blocked_by"] not in order):
+            raise FileCheckpointError(f"所选文件存在冲突或未确认状态：{item['invocation_id']}，请预览核对")
+    return [item if item["state"] == "restored" else rewind_file_checkpoint(execution, item["invocation_id"], **args)
+            for item in items]
 
 
 def rewind_file_checkpoint(

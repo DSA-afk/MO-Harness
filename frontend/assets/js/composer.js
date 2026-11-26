@@ -1,4 +1,5 @@
 import { answer, visibleApproval } from "./approvals.js";
+import { composerState, submitGoal } from "./background.js";
 import { add, atBottom, note } from "./chat.js";
 import { closeChild, selectedChild } from "./children.js";
 import { send, ws } from "./connection.js";
@@ -59,6 +60,12 @@ const SLASH = [["plan", "编写或查看计划"], ["tasks", "任务列表"], ["a
   ["skills", "已加载的 Skill"], ["memory", "记忆文件"], ["resume", "查看可恢复的会话"], ["init", "生成项目说明"],
   ["commands", "自定义命令列表"], ["clear", "清空对话历史"], ["help", "命令帮助"]];
 const input = $("input"), menu = $("menu"); let sel = 0, shown = [];
+const sendButton = $("form").querySelector(".send-button");
+// 重试只能提交冻结的原文。暂存用户正在编辑的文字，离开重试时还给同一输入框。
+let draftBeforeRetry = null;
+function sharedDraft() {
+  return draftBeforeRetry ?? input.value;
+}
 // 命令入口复用既有斜杠命令，只填写输入，不执行；保留用户已有草稿作为参数。
 $("command-trigger").onclick = () => openChoice($("command-trigger"), "选择命令", SLASH.map(([command, detail]) => ({
   label: "/" + command, detail,
@@ -71,13 +78,44 @@ $("command-trigger").onclick = () => openChoice($("command-trigger"), "选择命
 // 空输入使用明确的不可发送状态；命令补全与手动输入共用同一次同步。
 function syncSubmit() {
   const creating = conversation.id === DRAFT_SESSION && !!conversation.pendingCreation;
-  $("form").querySelector('.send-button').disabled = !input.value.trim() || creating || conversation.busy || responseStates.has(conversation.id);
-  $("form").setAttribute("aria-busy", String(creating || conversation.busy || responseStates.has(conversation.id))); input.readOnly = creating;
+  const task = workspace === "tasks" ? composerState() : null;
+  if (task?.retry) {
+    draftBeforeRetry ??= input.value;
+    input.value = task.goal;
+  } else if (draftBeforeRetry !== null) {
+    input.value = draftBeforeRetry;
+    draftBeforeRetry = null;
+  }
+  const waiting = task ? !task.editable && !task.canSubmit && !task.detail : creating || conversation.busy || responseStates.has(conversation.id);
+  $("form").hidden = !!task?.detail;
+  input.readOnly = task ? !task.editable : creating;
+  input.placeholder = task ? "描述要在后台完成的任务…" : "描述目标，或输入 / 查看命令";
+  input.setAttribute("aria-label", task ? "任务描述" : "输入消息");
+  // 只有对话使用命令补全；任务正文（包括斜杠）通过后台 HTTP 接口原样登记。
+  if (task) {
+    input.removeAttribute("role");
+    for (const name of ["aria-autocomplete", "aria-haspopup", "aria-controls", "aria-expanded", "aria-activedescendant"]) input.removeAttribute(name);
+  } else {
+    input.setAttribute("role", "combobox");
+    input.setAttribute("aria-autocomplete", "list");
+    input.setAttribute("aria-haspopup", "listbox");
+    input.setAttribute("aria-controls", "menu");
+    input.setAttribute("aria-expanded", String(!menu.hidden));
+  }
+  const label = task ? task.retry ? "重试原提交" : "提交任务" : "发送消息";
+  sendButton.setAttribute("aria-label", label);
+  sendButton.title = label + "（Enter）";
+  sendButton.disabled = !input.value.trim() || (task ? !task.canSubmit : waiting);
+  $("form").setAttribute("aria-busy", String(waiting));
+  $("entry-task").disabled = creating;
   $("model-trigger").disabled = creating; $("mode-trigger").disabled = creating;
   $("model-settings-trigger").disabled = !conversation.snapshot || creating;
   syncModelSettings();
   $("command-trigger").disabled = creating;
 }
+$("background-run").addEventListener("composerstatechange", () => {
+  if (workspace === "tasks") syncSubmit();
+});
 
 function placeCommandMenu() {
   if (menu.hidden) return;
@@ -93,6 +131,7 @@ function placeCommandMenu() {
 window.addEventListener("resize", placeCommandMenu);
 // 仅当输入以 / 开头且没有空白时显示前缀匹配菜单；选择条目只补全输入。
 function drawMenu() {
+  if (workspace === "tasks") { hideMenu(); syncSubmit(); return; }
   syncSubmit();
   const v = input.value; if (!v.startsWith("/") || /\s/.test(v)) { hideMenu(); return; }
   const q = v.slice(1).toLowerCase(); shown = SLASH.filter(([c]) => c.startsWith(q)); sel = Math.min(sel, Math.max(0, shown.length - 1));
@@ -109,8 +148,21 @@ function drawMenu() {
 }
 function hideMenu() { menu.hidden = true; input.setAttribute("aria-expanded", "false"); input.removeAttribute("aria-activedescendant"); }
 // 提交时 trim 输入，非空才发送 prompt，然后清空输入框；不在浏览器调用模型。
-$("form").addEventListener("submit", (event) => {
+$("form").addEventListener("submit", async (event) => {
   event.preventDefault();
+  if (workspace === "tasks") {
+    const text = input.value, sessionId = conversation.id;
+    const accepted = await submitGoal(text);
+    // 收到登记回执才清除已提交的文字；迟到回执不覆盖后来切换的会话或新草稿。
+    if (accepted && workspace === "tasks" && conversation.id === sessionId) {
+      if (input.value === text) restoreComposer("");
+      // 表单在详情中收起；焦点从提交处移到任务标题，留在其他控件上的焦点保持原位。
+      if (composerState().detail && (document.activeElement === document.body || $("form").contains(document.activeElement))) {
+        $("bg-task-title").focus();
+      }
+    }
+    return;
+  }
   const text = input.value.trim(); if (!text || conversation.busy || responseStates.has(conversation.id) || (conversation.id === DRAFT_SESSION && conversation.pendingCreation)) return;
   if (!ws || ws.readyState !== 1) { note("warn", "尚未连接，问题已保留，请连接后发送。"); return; }
   if (conversation.id === DRAFT_SESSION) {
@@ -154,7 +206,7 @@ document.addEventListener("keydown", (event) => {
     if (event.key === "n") { event.preventDefault(); answer("no"); return; }
     if (event.key === "a" && !isPlan) { event.preventDefault(); answer("always"); return; }
   }
-  if (event.key === "Escape" && conversation.busy) requestStop();
+  if (event.key === "Escape" && workspace === "chat" && conversation.busy) requestStop();
   // Ctrl（浏览器占用 Ctrl+T/W 时可用 Alt）配合 T 新建、W 关闭、1..9 切换。
   if (!(event.ctrlKey || event.altKey) || event.shiftKey) return;
   const key = event.key.toLowerCase();
@@ -164,5 +216,5 @@ document.addEventListener("keydown", (event) => {
 });
 
 export {
-  hideMenu, input, renderResponseStatus, sendUserPrompt, syncSubmit, trackResponseEvent,
+  hideMenu, input, renderResponseStatus, sendUserPrompt, sharedDraft, syncSubmit, trackResponseEvent,
 };

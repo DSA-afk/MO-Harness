@@ -122,15 +122,15 @@ class Transcript:
 
 
 
-def usage_to_anthropic(usage: dict[str, Any] | None) -> dict[str, int]:
+def usage_to_anthropic(usage: dict[str, Any] | None) -> dict[str, int | None]:
     """将 OpenAI usage 数值映射为转录使用的字段名。"""
     # 无用量时使用零值；这里只沿用原版数值映射，不额外执行 int() 转换。
     usage = usage or {}
-    cached = (usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0
+    cached = (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
     prompt = usage.get("prompt_tokens") or 0
     return {
         # 日志将非缓存输入与缓存命中输入分别记录；非缓存输入最低为 0。
-        "input_tokens": max(prompt - cached, 0),
+        "input_tokens": max(prompt - (cached or 0), 0),
         "cache_read_input_tokens": cached,
         "cache_creation_input_tokens": 0,
         "output_tokens": usage.get("completion_tokens") or 0,
@@ -188,17 +188,25 @@ def iter_message_records(path: Path) -> Iterator[tuple[dict[str, Any], Message]]
 def load_messages(path: Path) -> list[Message]:
     """兼容普通日志恢复；摘要裁剪后仍使用原缺结果修复规则。"""
     messages: list[Message] = []
+    boundaries = set()
     for entry, message in iter_message_records(path):
         if entry.get("isCompactSummary"):
-            messages = compacted_view(messages, entry, message)
+            messages = compacted_view(messages, entry, message, boundaries)
         else:
             messages.append(message)
     return repair_history(messages)
 
 
-def compacted_view(history, entry, summary):
+def compacted_view(history, entry, summary, boundaries=None):
     # 旧记录覆盖全部历史。新摘要只替换已汇总的前缀，后方原始消息保留
     # 原工具配对和引用；摘要及切点在同一条 JSONL 中原子追加。
+    digest = entry.get("input_sha256")
+    if boundaries is not None and digest:
+        boundary = (digest, entry.get("source_message_ref"))
+        if boundary in boundaries:
+            # 同一边界的重投只保留首次有效摘要，不能再次裁剪后来已经提交的对话。
+            return history
+        boundaries.add(boundary)
     keep = entry.get("preservedMessages", 0)
     if type(keep) is not int or not 0 <= keep <= len(history):
         raise ValueError("摘要保留边界与原始历史不一致")

@@ -1,6 +1,13 @@
-/* 后台运行直接占用现有工作区；样式限定在模块内，沿用工作台主题变量。 */
-.utility-panel[data-kind="tasks"]{width:min(100%,1280px)}
-.utility-panel[data-kind="tasks"]>.utility-scroll{padding-top:0}
+/* 任务使用主对话的输入框。任务详情、长历史和展开的设置随主区域滚动。 */
+.workspace-chat[data-entry-mode="task"]{grid-template-columns:minmax(0,1fr);grid-template-rows:48px minmax(0,1fr)}
+.workspace-chat[data-entry-mode="task"]>.chat-header{display:grid}
+.workspace-chat[data-entry-mode="task"]>.chat{display:flex;flex-direction:column;grid-row:2;min-height:0;height:100%;overflow:auto}
+.workspace-chat[data-entry-mode="task"] :is(#model-trigger,.welcome,#log,#message-index,#child-chat,#child-divider,#command-trigger,.composer-settings,#menu,#approval-dock,#stop){display:none}
+.workspace-chat[data-entry-mode="task"] .send-button{margin-left:auto}
+.workspace-chat[data-entry-mode="task"] .composer{padding:var(--space-4) max(var(--gutter),calc((100% - var(--reading))/2)) var(--space-6);margin-bottom:auto}
+.background-run{flex:none;width:100%;margin-inline:auto;padding:var(--space-6) max(var(--gutter),calc((100% - 1080px)/2)) var(--space-8)}
+.background-run[data-mode="draft"]{margin-top:auto;padding:var(--space-6) max(var(--gutter),calc((100% - var(--reading))/2)) 0}
+.background-run[data-mode="draft"] :is(#bg-launch,#bg-cancel,.manage-actions){display:none}
 .background-run{min-width:0;font:var(--type-body)/var(--line-body) var(--font-ui)}
 .background-run .availability{display:grid;justify-items:start;gap:16px;max-width:640px;padding:32px 0}
 .background-run .availability h3{font:600 var(--type-heading)/var(--line-heading) var(--font-ui)}
@@ -15,7 +22,7 @@
 .background-run .status-badge{padding:3px 10px;border-radius:6px;background:var(--surface-panel);color:var(--text-primary);font-weight:500}
 .background-run .status-detail{padding-left:12px;border-left:1px solid var(--border-control)}
 .background-run .task-actions,.background-run .action-group,.background-run .actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
-.background-run .task-actions{flex:none;justify-content:flex-end;row-gap:12px}
+.background-run .task-actions{flex:0 1 auto;justify-content:flex-end;row-gap:12px}
 .background-run .manage-actions{border-left:1px solid var(--border-subtle);padding-left:12px;margin-left:4px}
 .background-run button,.background-run input,.background-run textarea{font:inherit;color:inherit}
 .background-run button{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:36px;padding:6px 12px;border:1px solid var(--border-control);border-radius:8px;background:var(--surface-raised);font-size:13px;white-space:nowrap;cursor:pointer;transition:background-color 140ms,color 140ms}
@@ -62,11 +69,19 @@
 .background-run .diagnostic{margin-top:16px;padding-top:12px;border-top:1px solid var(--border-subtle)}
 .background-run .diagnostic summary{font-size:13px;cursor:pointer}
 .background-run .diagnostic pre{margin-top:8px}
-.background-run #bg-draft-editor{margin-top:24px;max-width:800px}
+.background-run #bg-draft-editor{margin-top:var(--space-4)}
+.background-run[data-mode="draft"] .task-header{flex-direction:row;align-items:center;padding-bottom:var(--space-3)}
+.background-run[data-mode="draft"] .status-line{margin-top:var(--space-1)}
+.background-run[data-mode="draft"] .status-badge{padding:0;background:transparent;color:var(--text-secondary);font-weight:400}
+.background-run[data-mode="draft"] .task-meta{gap:var(--space-2) var(--space-4);padding-block:var(--space-2)}
+.background-run[data-mode="draft"] #bg-draft-editor>summary{min-height:40px;padding:var(--space-2) var(--space-4);font:500 var(--type-control)/var(--line-control) var(--font-ui)}
+.background-run #bg-history-list:not([hidden]){display:grid;gap:var(--space-1);margin-block:var(--space-4);max-height:40vh;overflow:auto}
+.background-run #bg-history-list button{justify-content:flex-start;text-align:left;white-space:normal;overflow-wrap:anywhere}
+.background-run .task-actions .action-group{min-width:0}
+.background-run .task-meta .meta-item{max-width:100%;overflow-wrap:anywhere}
+.background-run .panel-body details{margin-top:var(--space-3)}
 .background-run fieldset{margin:0;padding:0;border:0;min-width:0}
 .background-run .field-label{display:block;margin-bottom:8px;font-size:13px;font-weight:500}
-.background-run .child-artifacts{display:flex;align-items:center;gap:8px;margin:12px 0;font-size:13px}
-.background-run .child-artifacts input{width:auto}
 .background-run .child-artifacts{display:flex;align-items:center;gap:8px;margin:12px 0;font-size:13px}
 .background-run .child-artifacts input{width:auto}
 .background-run input,.background-run textarea{width:100%;padding:8px 12px;border:1px solid var(--border-control);border-radius:8px;background:var(--surface-raised)}

@@ -128,9 +128,9 @@ const handlers = {
       conversation.pendingCreation.target = e.active;
       if (sessionStates.has(e.active)) finishNewSession();
       else send({ type: "state", tab: e.active });
-    } else if (e.active && conversation.id !== DRAFT_SESSION) switchTo(e.active);
+    } else if (e.active && conversation.id !== DRAFT_SESSION) switchTo(e.active, null, true);
   },
-  TabClosed: (e) => { outputs.delete(e.tab); composerDrafts.delete(e.tab); sessionStates.delete(e.tab); autoNamedSessions.delete(e.tab); chatErrors.delete(e.tab); persistChatErrors(); if (e.tab === conversation.id) switchTo((conversation.tabs.find((t) => t.id !== e.tab) || {}).id || ""); },
+  TabClosed: (e) => { outputs.delete(e.tab); composerDrafts.delete(e.tab); sessionStates.delete(e.tab); autoNamedSessions.delete(e.tab); chatErrors.delete(e.tab); persistChatErrors(); if (e.tab === conversation.id) switchTo((conversation.tabs.find((t) => t.id !== e.tab) || {}).id || "", null, true); },
 };
 
 

@@ -15,6 +15,7 @@ from mo_harness.tasks.models import JsonObject, SessionRecord, ToolInvocation
 def _completed_prefix(parent: SessionRecord, assistant_uuid: str, tool_use_id: str, call_index: int):
     # 父模型已经写入本次委派。沿原会话 UUID 链读取，到该消息立即停止。
     records = []
+    boundaries = set()
     previous = None
     seen = set()
     for entry, message in iter_message_records(Path(parent.transcript_path)):
@@ -34,7 +35,7 @@ def _completed_prefix(parent: SessionRecord, assistant_uuid: str, tool_use_id: s
         previous = ref
         if entry.get("isCompactSummary"):
             # 摘要重设父历史起点；其中可能混合不同来源，不导出摘要原文。
-            records = compacted_view(records, entry, (ref, Message("user", "", is_meta=True)))
+            records = compacted_view(records, entry, (ref, Message("user", "", is_meta=True)), boundaries)
         else:
             records.append((ref, message))
     raise ExecutionStoreError("父转录缺少本次 Fork 的委派消息")
@@ -100,7 +101,7 @@ def capture_review_fork(
 
         # 对话授权只涵盖可见文本块；tool_result、thinking、元消息均不作为对话原文。
         if ("dialogue" in sources and not message.is_meta
-                and message.extra.get("stop_reason") != "cancelled" and message.text()):
+                and message.extra.get("stop_reason") not in {"cancelled", "interrupted"} and message.text()):
             evidence.append({"message_ref": ref, "role": message.role, "text": message.text()})
 
     return JsonObject(json.dumps({

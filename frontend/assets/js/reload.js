@@ -2,7 +2,7 @@ import { editor } from "./files.js";
 import { token } from "./access.js";
 import * as backgroundRun from "./background.js";
 import { childRuns, openChild, selectedChild } from "./children.js";
-import { input } from "./composer.js";
+import { input, sharedDraft } from "./composer.js";
 import { ws } from "./connection.js";
 import { $ } from "./dom.js";
 import { syncSelectors } from "./menus.js";
@@ -28,7 +28,7 @@ function frontendCanReload() {
     && ![...childRuns.values()].some(run => run.status === "working");
 }
 function saveFrontendState() {
-  const drafts = new Map(composerDrafts); drafts.set(conversation.id, input.value);
+  const drafts = new Map(composerDrafts); drafts.set(conversation.id, sharedDraft());
   const snapshot = { version:1, savedAt:Date.now(), session: conversation.id, workspace, sessionDraft: conversation.draft,
     drafts:[...drafts], child:selectedChild, scroll:$("log").scrollTop,
     focus:document.activeElement === input, selection:[input.selectionStart, input.selectionEnd] };
@@ -62,7 +62,7 @@ function restoreFrontendState() {
     }
   }
   restoreComposer(composerDrafts.get(conversation.id) || "");
-  if (["chat", "files", "tasks", "extensions"].includes(saved.workspace)) setWorkspace(saved.workspace);
+  if (["chat", "files", "tasks", "extensions"].includes(saved.workspace)) setWorkspace(saved.workspace, {freshTask:false});
   if (childRuns.has(saved.child)) openChild(saved.child);
   requestAnimationFrame(() => {
     if (Number.isFinite(saved.scroll)) $("log").scrollTop = saved.scroll;

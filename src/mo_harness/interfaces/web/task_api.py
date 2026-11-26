@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 
+import asyncio
 import hashlib
 import hmac
+import json
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ConfigDict, Field
 
 from mo_harness.config import ConfigError
@@ -26,8 +28,9 @@ from mo_harness.storage.worker_store import (
 )
 from mo_harness.tasks.models import ContractError, TaskEvent, TaskState
 from mo_harness.tasks.service import TaskService
+from mo_harness.storage.work_state import read_work_state
 from mo_harness.tasks.supervisor import start
-from mo_harness.tasks.control import checkpoint_action, control_task
+from mo_harness.tasks.control import checkpoint_action, control_task, selected_checkpoints, confirm_restore
 from mo_harness.storage.execution_store import ExecutionStoreError
 from mo_harness.storage.jsonl_io import JsonlWriteError
 
@@ -37,6 +40,12 @@ class Payload(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
 
+class Limits(Payload):
+    max_requests: int = Field(gt=0)
+    token_limit: int = Field(gt=0)
+    timeout: int = Field(gt=0)
+
+
 class Submission(Payload):
     goal: str = Field(min_length=1)
     request_key: str = Field(min_length=1)
@@ -44,13 +53,7 @@ class Submission(Payload):
     json_artifact_path: str | None = None
     allow_child_artifacts: bool = False
     acceptance_spec: dict | None = None
-
-
-class Limits(Payload):
-    # 启动必须明确给出限额；沿用现有单任务 Supervisor 的参数含义。
-    max_requests: int = Field(gt=0)
-    token_limit: int = Field(gt=0)
-    timeout: int = Field(gt=0)
+    execution_limits: Limits | None = None
 
 
 class Cancellation(Payload):
@@ -64,6 +67,16 @@ class Control(Cancellation):
 
 class ApprovalAnswer(Payload):
     allowed: bool
+
+
+class FileSelection(Payload):
+    invocation_ids: list[str] = Field(min_length=1)
+
+
+class RestoreFinding(Payload):
+    started_seq: int = Field(ge=1)
+    observed: str
+    note: str = Field(min_length=1, max_length=2000)
 
 
 def task_view(task: TaskState) -> dict:
@@ -201,6 +214,7 @@ def background_router(
                 json_artifact_path=body.json_artifact_path,
                 allow_child_artifacts=body.allow_child_artifacts,
                 acceptance_spec=body.acceptance_spec,
+                execution_limits=body.execution_limits.model_dump() if body.execution_limits else None,
             )
             # 重试沿用原请求键；相同键不同正文由原存储返回冲突。
             response.status_code = 201 if submitted.created else 200
@@ -237,6 +251,22 @@ def background_router(
         with api_errors():
             return checkpoint_action(database, session_id, task_id, invocation_id)
 
+    @router.post(task_path + "/rewind-selection/preview")
+    def preview_selection(session_id: str, task_id: str, body: FileSelection):
+        with api_errors():
+            return selected_checkpoints(database, session_id, task_id, body.invocation_ids)
+
+    @router.post(task_path + "/rewind-selection")
+    def apply_selection(session_id: str, task_id: str, body: FileSelection):
+        with api_errors():
+            return selected_checkpoints(database, session_id, task_id, body.invocation_ids, restore=True)
+
+    @router.post(task_path + "/rewinds/{invocation_id}/reconcile")
+    def reconcile(session_id: str, task_id: str, invocation_id: str, body: RestoreFinding):
+        with api_errors():
+            return confirm_restore(database, session_id, task_id, invocation_id, started_seq=body.started_seq,
+                                   observed=body.observed, note=body.note, source="background_web")
+
     @router.post(task_path + "/rewinds/{invocation_id}")
     def rewind(session_id: str, task_id: str, invocation_id: str, body: Payload):
         with api_errors():
@@ -245,14 +275,40 @@ def background_router(
     @router.get(task_path)
     def status(session_id: str, task_id: str):
         with api_errors():
-            return task_view(service.get_task(session_id, task_id))
-
-    @router.get(task_path + "/snapshot")
-    def snapshot(session_id: str, task_id: str, after_seq: int = Query(default=0, ge=0)):
-        with api_errors():
-            # 终态和最终事件在同一次轮询中可见；事务只覆盖这一页的数据库读取。
             with service.task_view(session_id, task_id) as (connection, task):
+                return {**task_view(task), "work_state": read_work_state(connection, task_id)}
+
+    def read_snapshot(session_id, task_id, after_seq, *, observe=False, previous=None):
+        with api_errors():
+            # 两种传输共用同一份读快照。跨进程提交以所属任务树的事件位置唤醒观察者。
+            with service.task_view(session_id, task_id) as (connection, task):
+                mark = None
+                if observe:
+                    row = connection.execute(
+                        "SELECT COALESCE(MAX(e.rowid),0), COALESCE(MAX(CASE WHEN e.task_id=? THEN e.seq END),0) "
+                        "FROM task_events e WHERE e.task_id IN (SELECT task_id FROM tasks WHERE root_task_id=? OR task_id=?)",
+                        (task_id, task_id, task_id),
+                    ).fetchone()
+                    if after_seq > row[1]:
+                        raise ContractError("事件游标超过当前任务末尾")
+                    mark = (task.version, row[0])
+                    if mark == previous:
+                        return mark, None
                 rows = load_event_page(connection, task_id, after_seq=after_seq)
+                work = read_work_state(connection, task_id)
+                # 首次领取记录反映实际获准的限额。尚未领取时采用用户提交时登记的上限。
+                # 较旧的未启动任务没有此记录，历史页面须显式取得新的启动参数。
+                first_grant = connection.execute(
+                    "SELECT payload_json FROM task_events WHERE task_id=? AND event_type='background_execution_granted' "
+                    "ORDER BY seq LIMIT 1", (task_id,),
+                ).fetchone()
+                limits = task.budget.as_dict().get("execution_limits")
+                if first_grant:
+                    granted = json.loads(first_grant[0])
+                    if all(isinstance(granted.get(k), (float, int)) and granted[k] >= 1
+                           for k in ("max_requests", "token_limit", "timeout_seconds")):
+                        limits = {"max_requests": granted["max_requests"], "token_limit": granted["token_limit"],
+                                  "timeout": int(granted["timeout_seconds"])}
                 pending = load_pending_approvals(connection, task_id)
                 children = connection.execute(
                     "SELECT task_id,parent_task_id,status FROM tasks WHERE root_task_id=? "
@@ -263,9 +319,13 @@ def background_router(
                     "('background_paused_before_claim','background_paused_at_boundary','background_turn_finished') "
                     "ORDER BY seq DESC LIMIT 1", (task_id,),
                 ).fetchone()
-            return {"task": task_view(task), "approvals": pending, "children": [dict(c) for c in children],
+            return mark, {"task": task_view(task), "limits": limits, "work_state": work, "approvals": pending, "children": [dict(c) for c in children],
                     "resumable": bool(task.status.value == "paused" and last and last[0] != "background_turn_finished"),
                     **event_page(rows, after_seq)}
+
+    @router.get(task_path + "/snapshot")
+    def snapshot(session_id: str, task_id: str, after_seq: int = Query(default=0, ge=0)):
+        return read_snapshot(session_id, task_id, after_seq)[1]
 
     @router.post(task_path + "/start", status_code=202)
     def launch(session_id: str, task_id: str, body: Limits):
@@ -318,6 +378,11 @@ def background_router(
                 ),
             }
 
+    @router.get(task_path + "/audit")
+    def audit(session_id: str, task_id: str, child_id: str | None = None, after_seq: int = Query(default=0, ge=0)):
+        with api_errors():
+            return service.read_audit(session_id, task_id, child_id=child_id, after_seq=after_seq)
+
     @router.post(task_path + "/approvals/{approval_id}")
     def answer(
         session_id: str,
@@ -332,4 +397,47 @@ def background_router(
                 source="background_web",
             )
 
-    return router
+    # HTTP 继续要求 Authorization 请求头；浏览器 WS 在同源握手后的首帧交付令牌，URL 不含凭证。
+    routes = APIRouter()
+    routes.include_router(router)
+
+    @routes.websocket("/api/background" + task_path + "/subscribe")
+    async def subscribe(websocket: WebSocket, session_id: str, task_id: str):
+        if not enabled or websocket.headers.get("origin") not in origins:
+            await websocket.close(1008)
+            return
+        await websocket.accept()
+        try:
+            hello = await asyncio.wait_for(websocket.receive_json(), timeout=5)
+            offered = hello.get("token") if isinstance(hello, dict) else None
+            cursor = hello.get("after_seq") if isinstance(hello, dict) else None
+            if (not isinstance(offered, str) or not hmac.compare_digest(offered.encode(), token.encode())
+                    or type(cursor) is not int or not 0 <= cursor <= 2**53 - 1):
+                await websocket.close(1008)
+                return
+            previous = None
+            while True:
+                # 每次先核对会话与任务归属，再检查树内事件；空闲等待和网络发送均在事务外。
+                previous, payload = await asyncio.to_thread(
+                    read_snapshot, session_id, task_id, cursor, observe=True, previous=previous,
+                )
+                if payload is not None:
+                    await websocket.send_json(payload)
+                    cursor = payload["next_after_seq"]
+                    if len(payload["events"]) == 100:
+                        previous = None
+                        continue
+                try:
+                    command = await asyncio.wait_for(websocket.receive_text(), timeout=0.75)
+                except TimeoutError:
+                    continue
+                if command != "refresh":
+                    await websocket.close(1008)
+                    return
+                previous = None
+        except WebSocketDisconnect:
+            return
+        except (ValueError, KeyError, TimeoutError, HTTPException) as error:
+            await websocket.close(1011 if isinstance(error, HTTPException) and error.status_code == 503 else 1008)
+
+    return routes

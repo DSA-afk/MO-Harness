@@ -1,4 +1,14 @@
-.workspace-chat,.chat{height:100%;min-width:0;min-height:0}.workspace-chat{display:grid;grid-template-rows:48px minmax(0,1fr)}.chat-header{display:flex;align-items:center;padding:var(--space-2) var(--space-4);min-width:0}.chat-header #model-trigger{max-width:min(360px,100%);font-weight:500;color:var(--text-primary)}
+.workspace-chat,.chat{height:100%;min-width:0;min-height:0}.workspace-chat{display:grid;grid-template-rows:48px minmax(0,1fr)}
+.chat-header{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;column-gap:var(--space-2);padding-inline:var(--space-4);min-width:0}
+.chat-header #model-trigger{grid-column:1;grid-row:1;justify-self:start;max-width:min(360px,100%);font-weight:500;color:var(--text-primary)}
+.entry-mode{grid-column:2;grid-row:1;display:inline-flex;gap:2px;padding:2px;border-radius:var(--radius-control);background:var(--surface-panel)}
+.entry-mode label{position:relative;min-width:56px}
+.entry-mode input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}
+.entry-mode span{display:grid;place-items:center;min-height:32px;padding-inline:var(--space-3);border:1px solid transparent;border-radius:6px;color:var(--text-secondary);font:500 var(--type-control)/var(--line-control) var(--font-ui)}
+.entry-mode input:hover+span{background:var(--surface-hover);color:var(--text-primary)}
+.entry-mode input:checked+span{border-color:var(--border-subtle);background:var(--surface-raised);color:var(--text-primary);font-weight:600}
+.entry-mode input:focus-visible+span{outline:2px solid var(--accent);outline-offset:1px}
+@media(forced-colors:active){.entry-mode input:checked+span{border-color:Highlight;color:Highlight}}
 .chat{position:relative;display:flex;flex-direction:column}
 /* 第三版：主对话保留在左，子会话占右侧较大阅读区；主输入和所有审批共用一个入口。 */
 .workspace-chat{grid-template-columns:minmax(300px,100fr) 0px minmax(0,0fr)}
@@ -19,8 +29,8 @@
 .agent-link:hover,.agent-link[aria-expanded=true]{color:var(--text-primary)}.agent-link strong{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.agent-link span{white-space:nowrap;font-size:var(--type-caption)}.agent-link .agent-chevron{width:12px;height:12px}
 .agent-linked{display:none}.has-child>.chat .log,.child-chat .log{padding-inline:var(--space-6)}
 .child-chat .log{padding-top:var(--space-3)}.has-child>.chat .composer{padding-inline:var(--space-4)}
-/* 较窄桌面只替换阅读区，主输入仍可见；子审批不会随单页阅读切换而消失。 */
-@container workspace (max-width:850px){.workspace-chat.has-child{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto}.has-child>.child-divider{display:none}.workspace-chat.has-child>.chat-header{display:none}.workspace-chat.has-child>.chat{display:flex;grid-row:2;height:auto}.workspace-chat.has-child>.chat>.log,.workspace-chat.has-child>.chat>.welcome{display:none}.workspace-chat.has-child>.chat>.composer{padding-top:var(--space-2)}.child-chat{grid-column:1;grid-row:1;margin:var(--space-2)}.child-header{padding-inline:var(--space-4)}.child-chat .log{padding-inline:var(--space-4)}.agent-link{min-height:44px}}
+/* 较窄桌面只替换阅读区；保留顶部模式切换、主输入和待确认操作。 */
+@container workspace (max-width:850px){.workspace-chat.has-child{grid-template-columns:minmax(0,1fr);grid-template-rows:48px minmax(0,1fr) auto}.has-child>.child-divider{display:none}.workspace-chat.has-child>.chat{display:flex;grid-row:3;height:auto}.workspace-chat.has-child>.chat>.log,.workspace-chat.has-child>.chat>.welcome{display:none}.workspace-chat.has-child>.chat>.composer{padding-top:var(--space-2)}.child-chat{grid-column:1;grid-row:2;margin:var(--space-2)}.child-header{padding-inline:var(--space-4)}.child-chat .log{padding-inline:var(--space-4)}.agent-link{min-height:44px}}
 /* 消息始终从阅读区顶部开始；底部输入独立固定，长对话仍沿用原滚动跟随。 */
 .log{flex:1;min-height:0;min-width:0;display:flex;flex-direction:column;gap:var(--space-1);overflow:auto;padding:var(--space-8) max(var(--gutter),calc((100% - var(--reading))/2)) var(--space-6);scroll-padding:var(--space-6)}
 .log>*{flex-shrink:0;min-width:0;max-width:100%}
@@ -103,10 +113,11 @@
 .tool-group>summary>svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}.tool-group>summary>.tool-chevron{width:12px;height:12px}.tool-group[open]>summary>.tool-chevron{transform:rotate(90deg)}
 .tool-group-list{padding:0;margin:0}.tool-group-list>.t+.t{margin-top:0}.tool-group-list>.t>summary>.tool-chevron{margin-left:auto}.tool-group-list .tool-status{font-weight:400}
 .tool-group-label{font-weight:500}.tool-group.run>summary,.log>.t.run>summary{color:var(--text-primary)}
-/* 外层摘要和展开后正在运行的命令共用扫光；只依赖真实 run 状态，结束或中断即停止。 */
+/* 工具状态文字保持可读，只有实际运行中的状态指示点会轻微闪动。 */
 .tool-group.run>summary>.tool-group-label,.t.run>summary>.tool-status{font-weight:600}
-@media(prefers-reduced-motion:no-preference){.tool-group.run>summary>.tool-group-label,.t.run>summary>.tool-status{background:linear-gradient(100deg,var(--text-secondary) 0% 32%,var(--text-primary) 43%,#fff 50%,var(--text-primary) 57%,var(--text-secondary) 68% 100%);background-size:260% 100%;background-clip:text;-webkit-background-clip:text;color:transparent;animation:tool-active 1.35s linear infinite}}
-@keyframes tool-active{from{background-position:170% 0}to{background-position:-70% 0}}
+.tool-group.run>summary>.tool-group-label::after,.t.run>summary>.tool-status::after{content:"";display:inline-block;width:.4em;height:.4em;margin-inline-start:.45em;vertical-align:middle;border-radius:50%;background:currentColor}
+@media(prefers-reduced-motion:no-preference){.tool-group.run>summary>.tool-group-label::after,.t.run>summary>.tool-status::after{animation:tool-active 1.35s ease-in-out infinite}}
+@keyframes tool-active{50%{opacity:.4}}
 @media(max-width:720px){.tool-group>summary{min-height:44px}}
 .think{margin-left:0;font-size:var(--type-control);color:var(--text-secondary)}.think>summary{display:flex;align-items:center;gap:var(--space-2);width:fit-content;min-height:24px;cursor:pointer;list-style:none;border-radius:var(--radius-small);padding-block:2px;transition:color var(--motion-fast)}.think>summary::-webkit-details-marker{display:none}.think>summary::marker{content:""}.think>summary:hover{color:var(--text-primary)}.think>summary svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;transition:transform var(--motion-fast)}.think[open]>summary svg{transform:rotate(90deg)}.think pre{margin:var(--space-1) 0 0;padding:var(--space-2) var(--space-3);border-left:1px solid var(--border-subtle);white-space:pre-wrap;overflow-wrap:anywhere;max-height:280px;overflow:auto;font:var(--type-control)/var(--line-body) var(--font-ui)}
 @media(max-width:720px){.think>summary{min-height:44px}}@media(prefers-reduced-motion:reduce){.think>summary,.think>summary svg{transition:none}}

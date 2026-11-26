@@ -848,12 +848,21 @@ def test_review_fork_uses_completed_parent_read(prepared, corrupt):
 
 
 @pytest.mark.parametrize("scenario", [
-    "reverse", "one-window", "cancel", "exit-then-cancel", "denied-first", "reject-unsent", "reject-sent",
+    "reverse", "one-window", "cancel", "exit-then-cancel", "denied-first", "reject-unsent", "reject-sent", "queue-full",
 ])
-def test_two_review_workers_share_budget_and_join_once(prepared, scenario):
+def test_two_review_workers_share_budget_and_join_once(prepared, scenario, monkeypatch):
     f = prepared(gate_at=0)
     entered = {name: threading.Event() for name in ("A", "B")}
     observations = []
+    if scenario == "queue-full":
+        from mo_harness.storage import task_store
+
+        # 模拟升级前已接受的积压。独立 Worker 使用实际生产上限，只剩一个子席位。
+        with monkeypatch.context() as patch:
+            patch.setattr(task_store, "DELEGATION_RESERVE", 0)
+            store = task_store.TaskStore(f.database)
+            for index in range(task_store.MAX_PENDING_TASKS - 2):
+                store.submit_task(f.session_id, f"existing {index}")
     if scenario == "reverse":
         (f.root / "receipt.txt").write_text("凭单 R-7316，数量 48 箱", encoding="utf-8")
         f.task_id = f.invoke(
@@ -1003,6 +1012,12 @@ def test_two_review_workers_share_budget_and_join_once(prepared, scenario):
     replies = [m for m in f.state.calls[-1]["messages"]
                if m["role"] == "tool" and m["tool_call_id"] in {"call-A", "call-B"}]
     assert [m["tool_call_id"] for m in replies] == ["call-A", "call-B"]
+    if scenario == "queue-full":
+        assert entered["A"].is_set() and not entered["B"].is_set()
+        assert json.loads(replies[0]["content"])["summary"] == "A"
+        assert "队列已满" in replies[1]["content"] and len(f.state.calls) == 3
+        assert set(children()[1]) == {"A"}
+        return
     if scenario == "denied-first":
         assert not entered["A"].is_set() and entered["B"].is_set()
         assert "subagent_type=review" in replies[0]["content"]
@@ -1032,15 +1047,21 @@ def test_two_review_workers_share_budget_and_join_once(prepared, scenario):
     assert sum(e["event_type"] == "background_review_resumed" for e in events) == 1
 
 
-@pytest.mark.parametrize("scenario", ["pair", "ungranted", "outside"])
+@pytest.mark.parametrize("scenario", ["pair", "ungranted", "outside", "changed-after-delivery"])
 def test_writer_hands_back_only_verified_private_artifacts(prepared, scenario):
     f = prepared(gate_at=0)
     grant = [] if scenario == "ungranted" else ["--allow-child-artifacts"]
+    paired = scenario in {"pair", "changed-after-delivery"}
+    if paired:
+        spec = f.root / "acceptance.json"
+        spec.write_text(json.dumps({"checks": [{"id": goal, "kind": "child", "goal": goal} for goal in ("A", "B")]}),
+                        encoding="utf-8")
+        grant.extend(["--acceptance", str(spec)])
     f.task_id = f.invoke(
         "mo_harness.interfaces.tasks", "submit", "--session", f.session_id, "--request-key", "writers",
         "-p", "各自生成 JSON，由父任务读取已交付的产物", *grant,
     )["task"]["task_id"]
-    names = ["A", "B"] if scenario == "pair" else ["A"]
+    names = ["A", "B"] if paired else ["A"]
     replies = []
 
     def tool_call(index, use_id, name, arguments):
@@ -1054,19 +1075,23 @@ def test_writer_hands_back_only_verified_private_artifacts(prepared, scenario):
             delta = {"tool_calls": [tool_call(i, "writer-" + name, "Task", {"subagent_type": "writer", "prompt": name})
                                     for i, name in enumerate(names)]}
         elif tools == {"Write"} and last["role"] == "user":
-            name = last["content"].splitlines()[0]
+            # Provider 可把程序事实和委派正文合并为一条 user 消息；取明确的独立目标行。
+            name = next(line for line in last["content"].splitlines() if line in names)
             target = "../../outside.json" if scenario == "outside" else "result.json"
             delta = {"tool_calls": [tool_call(0, "private-write", "Write", {"file_path": target, "content": json.dumps(name)})]}
         elif tools == {"Write"}:
             delta = {"content": json.dumps({"summary": "子任务汇报完成", "findings": [], "unresolved": []})}
         elif last.get("tool_call_id", "").startswith("writer-"):
             replies.extend(msg["content"] for msg in request["messages"] if msg["role"] == "tool")
-            if scenario == "pair" and json.loads(replies[0])["artifact_refs"]:
+            if paired and json.loads(replies[0])["artifact_refs"]:
                 path = json.loads(replies[0])["artifact_refs"][0]["path"]
                 delta = {"tool_calls": [tool_call(0, "read-child", "Read", {"file_path": path})]}
             else:
                 delta = {"content": "已收到处理结果"}
         else:
+            if scenario == "changed-after-delivery":
+                path = json.loads(replies[0])["artifact_refs"][0]["path"]
+                (f.root / path).write_text('"later edit"', encoding="utf-8")
             delta = {"content": "父任务已读取已登记的 JSON"}
         return [{"choices": [{"delta": delta, "finish_reason": "tool_calls" if "tool_calls" in delta else "stop"}],
                  "usage": {"prompt_tokens": 20, "completion_tokens": 5}}]
@@ -1075,9 +1100,13 @@ def test_writer_hands_back_only_verified_private_artifacts(prepared, scenario):
     args = f.run_args()
     args[args.index("--max-requests") + 1] = "7"
     ended = f.invoke("mo_harness.tasks.supervisor", "run", *args)
-    assert ended["task_status"] == "paused", ended
+    assert ended["task_status"] == ("succeeded" if scenario == "pair" else "paused"), ended
     assert not (f.root / "result.json").exists() and not (f.root / "outside.json").exists()
     with f.database.read() as db:
+        if scenario == "pair":
+            caps = {tuple(row) for row in db.execute(
+                "SELECT DISTINCT tool_name, recovery_capability FROM tool_invocations")}
+            assert caps == {("Task", "child_result"), ("Read", "reread"), ("Write", "file_checkpoint")}
         rows = db.execute("SELECT t.goal, t.status, s.cwd FROM tasks t JOIN sessions s USING(session_id) "
                           "WHERE t.parent_task_id = ? ORDER BY t.goal", (f.task_id,)).fetchall()
         assert db.execute("SELECT count(*) FROM background_runs WHERE finished_at IS NULL").fetchone()[0] == 0
@@ -1087,6 +1116,14 @@ def test_writer_hands_back_only_verified_private_artifacts(prepared, scenario):
         result = json.loads(replies[0])
         assert rows[0]["status"] == result["status"] == "failed" and not result["artifact_refs"]
         assert not (Path(rows[0]["cwd"]) / "result.json").exists()
+    elif scenario == "changed-after-delivery":
+        assert [row["status"] for row in rows] == ["succeeded", "succeeded"]
+        with f.database.read() as db:
+            evidence = json.loads(db.execute(
+                "SELECT payload_json FROM task_events WHERE task_id=? AND event_type='background_acceptance_failed'",
+                (f.task_id,),
+            ).fetchone()[0])
+        assert [item["passed"] for item in evidence["checks"]] == [False, True]
     else:
         assert [row["status"] for row in rows] == ["succeeded", "succeeded"] and rows[0]["cwd"] != rows[1]["cwd"]
         for row, reply in zip(rows, replies, strict=True):

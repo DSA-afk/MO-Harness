@@ -9,7 +9,7 @@
   --scroll-thumb:#b5b0a5;--scroll-thumb-hover:#928c80;--message-current:#2f67b2;
   --status-success:#28664e;--status-warning:#805b20;--status-error:#a33549;
   --success-bg:#e7f2eb;--warning-bg:#f9efdc;--error-bg:#fae9ed;--code-keyword:#615291;
-  --overlay:#121d2b40;--floating-shadow:0 12px 40px #18223824;
+  --overlay:#121d2b40;--floating-shadow:0 12px 40px rgb(0 0 0 / 14%);
   --font-ui:"Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI","Microsoft YaHei","PingFang SC",sans-serif;
   --font-code:Consolas,"JetBrains Mono","Microsoft YaHei",monospace;
   --type-caption:12px;--type-control:13px;--type-body:14px;--type-title:16px;--type-heading:20px;

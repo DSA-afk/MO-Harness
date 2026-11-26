@@ -61,11 +61,14 @@ PRIVATE_DIRS = (".ssh", ".gnupg", ".aws", ".config/agentforge-harness", ".config
 def scrubbed_env(
     secret_env: frozenset[str] = frozenset(), keep: frozenset[str] = frozenset()
 ) -> dict[str, str]:
-    # 由共用函数生成副本；保留精确名称匹配、敏感词正则与 keep 优先级。
+    # 工具专用环境可以显式保留，模型凭证名始终剔除，Windows 按系统名称语义匹配。
+    normalized = (lambda key: key.upper()) if os.name == "nt" else (lambda key: key)
+    blocked = {normalized(key) for key in secret_env}
     return processes.build_env(
         os.environ,
         secret_env=secret_env,
-        keep=keep,
+        keep=tuple(key for key in keep if normalized(key) not in blocked),
+        case_sensitive=os.name != "nt",
         secret_pattern=SECRET_ENV,
     )
 

@@ -37,7 +37,6 @@
       <button type="button" class="nav-item nav-new" id="nav-new" data-tooltip="新建会话（Alt+T）" aria-label="新建会话"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 4 5 5M4 16l12-12a2 2 0 0 1 3 3L7 19l-4 1z"/></svg><span class="nav-label">新建会话</span></button>
       <button type="button" class="nav-item active" id="nav-sessions" data-workspace="chat" aria-current="page" data-tooltip="会话" aria-label="会话" aria-describedby="approval-count"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h13M4 18h10"/></svg><span class="nav-label">会话</span><span id="approval-count" class="nav-count" title="待确认的操作数量" hidden></span></button>
       <button type="button" class="nav-item" data-workspace="files" id="nav-files" aria-controls="files-workspace" data-tooltip="文件" aria-label="文件"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h7l2 2h9v12H3z"/></svg><span class="nav-label">文件</span></button>
-      <button type="button" class="nav-item" data-workspace="tasks" id="nav-tasks" data-tooltip="后台运行" aria-label="后台运行" aria-controls="utility-panel"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v12H4zM8 21h8M12 17v4m-3-13 3 3-3 3m5 0h3"/></svg><span class="nav-label">后台运行</span></button>
       <button type="button" class="nav-item" data-workspace="extensions" id="nav-extensions" data-tooltip="扩展" aria-label="扩展"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3v5H4v8h5v5h7v-5h5V8h-5V3z"/></svg><span class="nav-label">扩展</span></button>
     </div>
     <section class="sidebar-recent" id="sidebar-recent" aria-labelledby="recent-heading"><h2 id="recent-heading"><button type="button" class="recent-toggle" id="recent-toggle" aria-expanded="true" aria-controls="stabs" aria-label="收起最近会话"><span>最近会话</span><span class="recent-count" id="recent-count" aria-label="会话数量">0</span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"/></svg></button></h2><nav class="stabs" id="stabs" role="tablist" aria-label="最近会话" aria-orientation="vertical"></nav></section>
@@ -48,14 +47,103 @@
   </nav>
 
   <div class="workspace-stage" id="workspace-stage">
-    <!-- 模型位于聊天顶部；原select/change保留，命令、权限与发送留在输入容器。 -->
-    <main class="right workspace-chat" id="chat-workspace" aria-label="Agent 对话">
-      <header class="chat-header" aria-label="当前模型"><label hidden class="chip">模型 <select id="model" aria-label="模型"></select></label><button type="button" class="picker-trigger" id="model-trigger" aria-haspopup="menu" aria-controls="choice-popover" aria-expanded="false"><span class="picker-value">等待连接</span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button></header>
-      <section class="pane chat is-empty" aria-label="对话">
+    <!-- 顶部选择输入用途；对话模型与共用输入框保留原数据绑定。 -->
+    <main class="right workspace-chat" id="chat-workspace" data-entry-mode="chat" aria-label="会话工作区">
+      <header class="chat-header">
+        <label hidden class="chip">模型 <select id="model" aria-label="模型"></select></label><button type="button" class="picker-trigger" id="model-trigger" aria-haspopup="menu" aria-controls="choice-popover" aria-expanded="false"><span class="picker-value">等待连接</span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button>
+        <div class="entry-mode" role="radiogroup" aria-label="新会话模式">
+          <label><input type="radio" id="entry-chat" name="entry-mode" value="chat" checked><span>对话</span></label>
+          <label><input type="radio" id="entry-task" name="entry-mode" value="task"><span>任务</span></label>
+        </div>
+      </header>
+      <section class="pane chat is-empty" aria-label="当前会话">
         <div class="log" id="log" role="log" aria-label="对话记录" aria-live="polite"></div>
         <nav id="message-index" class="message-index" aria-label="用户消息定位" hidden></nav>
         <!-- 品牌与标题共用空会话状态，首条消息出现后一起隐藏。 -->
         <div class="welcome"><img class="welcome-logo" src="/logo.svg" width="96" height="96" alt="MO-Harness" draggable="false"><h2>从一个想法开始</h2></div>
+        <section class="background-run" id="background-run" aria-label="后台任务" data-mode="draft" hidden>
+          <div class="availability" id="bg-availability" role="status" aria-live="polite">
+            <h3 id="bg-availability-title">正在连接后台运行</h3>
+            <p id="bg-availability-message">正在读取工作目录、模型和任务库。</p>
+            <div class="actions"><button type="button" id="bg-enable" class="primary" hidden>启用后台运行</button><button type="button" id="bg-retry" hidden>重新检查</button></div>
+          </div>
+          <div id="bg-workspace" hidden>
+            <!-- 新建时展示表单；已有任务使用同一持久身份，只切换到摘要和记录视图。 -->
+            <div class="task-header">
+              <div class="task-heading">
+                <h3 id="bg-task-title" class="task-title" tabindex="-1">新建任务</h3>
+                <div class="status-line" role="status" aria-live="polite"><span id="bg-status" class="status-badge">尚未提交任务</span><span id="bg-status-detail" class="status-detail" hidden>业务尚未验收</span></div>
+              </div>
+              <div class="task-actions">
+                <div class="action-group" role="group" aria-label="任务操作">
+                  <button id="bg-history" type="button"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v5l3 2"/></svg>历史任务</button>
+                  <button id="bg-pause" type="button" hidden>暂停任务</button>
+                  <button id="bg-resume" type="button" hidden>恢复到队列</button>
+                  <button id="bg-close-review" type="button" hidden>人工核对结案</button>
+                  <button id="bg-launch" type="button" disabled>启动执行</button>
+                  <button id="bg-cancel" type="button" disabled>请求取消</button>
+                </div>
+                <div class="action-group manage-actions" role="group" aria-label="查看与新建">
+                  <button id="bg-refresh" type="button" disabled><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M20 12a8 8 0 1 0-2 5"/></svg>刷新状态</button>
+                  <button id="bg-new" type="button" disabled>新建任务</button>
+                </div>
+              </div>
+            </div>
+            <div class="task-meta" id="bg-context" aria-label="工作目录、模型与执行额度">
+              <div class="meta-item"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h7l2 2h9v12H3z"/></svg><span id="bg-context-cwd" class="meta-value meta-path">正在读取工作目录…</span></div>
+              <div class="meta-item"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 9 5v8l-9 5-9-5V8zM3 8l9 5 9-5M12 13v8"/></svg><span>模型：<span id="bg-context-model" class="meta-value">等待配置</span></span></div>
+              <div class="meta-item meta-budget"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18M8 3v6M16 9v6M10 15v6"/></svg><span>模型请求上限：<span id="bg-meta-requests" class="meta-value">3</span></span><span>Token 额度：<span id="bg-meta-tokens" class="meta-value">3000000</span></span><span>总时限：<span id="bg-meta-timeout" class="meta-value">60</span> 秒</span></div>
+              <div class="meta-item meta-help"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7v1"/></svg><span>关闭页面不会取消已启动的任务</span></div>
+            </div>
+            <p id="bg-notice" class="feedback" role="status" aria-live="polite"></p>
+            <p id="bg-error" class="feedback" role="alert"></p>
+
+            <details class="run-panel" id="bg-draft-editor">
+              <summary><svg class="icon chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"/></svg><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 4 5 5M4 16l12-12a2 2 0 0 1 3 3L7 19l-4 1z"/></svg>执行与验收设置</summary>
+              <div class="panel-body">
+                <form id="bg-task-form">
+                  <fieldset id="bg-inputs" disabled>
+                    <label class="field-label" for="bg-json-artifact">验收 JSON 路径（可选）</label>
+                    <input id="bg-json-artifact" type="text" placeholder="例如 report.json">
+                    <details><summary>使用多项验收条件</summary>
+                      <label class="field-label" for="bg-acceptance">验收条件（JSON，与单文件路径二选一）</label>
+                      <textarea id="bg-acceptance" rows="3" spellcheck="false" placeholder='{"checks":[{"id":"report","kind":"json","path":"report.json","fields":["status"]}]}'></textarea>
+                    </details>
+                    <label class="child-artifacts"><input id="bg-child-artifacts" type="checkbox">允许子任务在独立目录生成 JSON 产物</label>
+                    <div class="limits">
+                      <div><label class="field-label" for="bg-max-requests">最多模型请求</label><div class="number-field"><input id="bg-max-requests" type="number" min="1" step="1" value="3" required><span>次</span></div></div>
+                      <div><label class="field-label" for="bg-token-limit">Token 额度</label><div class="number-field token-field"><input id="bg-token-limit" type="number" min="1" step="1" value="3000000" required><span>Token</span></div></div>
+                      <div><label class="field-label" for="bg-timeout">总时限（秒）</label><div class="number-field timeout-field"><input id="bg-timeout" type="number" min="1" step="1" value="60" required><span>秒</span></div></div>
+                    </div>
+                  </fieldset>
+                </form>
+              </div>
+            </details>
+            <section id="bg-history-list" aria-label="历史任务" hidden></section>
+            <div id="bg-children" aria-label="子任务状态"></div>
+            <pre id="bg-work-state" aria-label="计划、待办和待核对事项" hidden></pre>
+            <div id="bg-approvals" aria-label="待回答审批"></div>
+
+            <section class="run-panels" id="bg-run-details" aria-label="当前任务结果与持久记录" hidden>
+              <details class="run-panel" id="bg-result-panel" open>
+                <summary><svg class="icon chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"/></svg><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H5v18h14V8zM14 3v5h5M8 12h8M8 16h8"/></svg>本轮结果</summary>
+                <div class="panel-body"><pre id="bg-result">执行结果将在这里显示。</pre></div>
+              </details>
+              <section class="run-panel">
+                <button type="button" id="bg-artifacts">查看文件与回退点</button>
+                <div id="bg-files" class="panel-body"></div>
+              </section>
+              <details class="run-panel" id="bg-events-panel" open>
+                <summary><svg class="icon chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"/></svg><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m3 7 9-5 9 5-9 5zM3 12l9 5 9-5M3 17l9 5 9-5"/></svg>持久事件</summary>
+                <div class="panel-body"><p id="bg-events-empty" class="empty-note">任务提交后将在这里显示持久事件。</p><ol id="bg-events" class="event-list"></ol></div>
+              </details>
+              <details class="run-panel" id="bg-identity-panel">
+                <summary><svg class="icon chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"/></svg><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="7" r="4"/><path d="M4 21v-3a8 8 0 0 1 16 0v3"/></svg>当前任务身份</summary>
+                <div class="panel-body identity-body"><pre id="bg-identity"></pre><details id="bg-launch-diagnostic" class="diagnostic" hidden><summary>启动日志位置</summary><pre id="bg-launch-log"></pre></details></div>
+              </details>
+            </section>
+          </div>
+        </section>
         <form class="composer" id="form">
           <div class="menu" id="menu" role="listbox" aria-label="快捷命令建议" hidden></div>
           <div id="approval-dock" class="approval-dock" role="region" aria-label="待确认操作" aria-live="polite" hidden></div>
@@ -64,7 +152,6 @@
             <div class="composer-actions">
               <button type="button" class="ui-icon" id="command-trigger" aria-label="选择命令" data-tooltip="选择命令" aria-haspopup="menu" aria-controls="choice-popover" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 6 5 6-5 6m8 0h6"/></svg></button>
               <div class="composer-settings">
-              
               <label hidden class="chip">权限 <select id="mode" aria-label="权限模式"><option value="default">操作前确认</option><option value="acceptEdits">自动接受编辑</option><option value="bypassPermissions">跳过权限确认</option><option value="plan">规划</option></select></label><button type="button" class="picker-trigger" id="mode-trigger" aria-haspopup="menu" aria-controls="choice-popover" aria-expanded="false"><svg class="mode-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 8 3v6c0 5-8 9-8 9s-8-4-8-9V6z"/><path d="m8 12 3 3 5-6"/></svg><span class="picker-value">等待连接</span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button>
               </div><span class="grow"></span><button type="button" class="stop" id="stop" hidden title="停止当前任务（Esc）">停止</button>
               <button type="submit" class="send-button" aria-label="发送消息" title="发送消息（Enter）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button>
@@ -104,99 +191,18 @@
         </section>
       </aside>
     </section>
-  <!-- 任务、扩展与设置复用原数据节点，在主工作区内切换，不创建弹窗。 -->
+  <!-- 扩展面板和历史会话数据节点留在工作区中。 -->
   <div id="panel-backdrop" class="panel-backdrop" hidden></div>
   <section id="utility-panel" class="utility-panel" aria-labelledby="panel-title" role="region" hidden>
-    <header class="utility-header"><h2 id="panel-title" tabindex="-1">后台运行</h2><button type="button" id="close-panel" aria-label="返回会话" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></header>
+    <header class="utility-header"><h2 id="panel-title" tabindex="-1">扩展</h2><button type="button" id="close-panel" aria-label="返回会话" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></header>
     <nav class="utility-tabs" id="utility-tabs" role="tablist" aria-label="面板内容" hidden></nav>
     <div class="utility-scroll">
-      <section data-panel-content="tasks" class="background-run" id="background-run" data-mode="draft" hidden>
-        <div class="availability" id="bg-availability" role="status" aria-live="polite">
-          <h3 id="bg-availability-title">正在连接后台运行</h3>
-          <p id="bg-availability-message">正在读取工作目录、模型和任务库。</p>
-          <div class="actions"><button type="button" id="bg-enable" class="primary" hidden>启用后台运行</button><button type="button" id="bg-retry" hidden>重新检查</button></div>
-        </div>
-        <div id="bg-workspace" hidden>
-          <!-- 新建时展示表单；已有任务使用同一持久身份，只切换到摘要和记录视图。 -->
-            <div class="task-header">
-              <div class="task-heading">
-                <h3 id="bg-task-title" class="task-title">新建任务</h3>
-                <div class="status-line" role="status" aria-live="polite"><span id="bg-status" class="status-badge">尚未提交任务</span><span id="bg-status-detail" class="status-detail" hidden>业务尚未验收</span></div>
-              </div>
-              <div class="task-actions">
-                <div class="action-group" role="group" aria-label="提交与执行">
-                  <button id="bg-submit" class="primary" type="submit" form="bg-task-form" disabled>提交任务</button>
-                  <button id="bg-history" type="button">历史任务</button>
-                  <button id="bg-pause" type="button" hidden>暂停任务</button>
-                  <button id="bg-resume" type="button" hidden>恢复到队列</button>
-                  <button id="bg-close-review" type="button" hidden>人工核对结案</button>
-                  <button id="bg-launch" type="button" disabled>启动执行</button>
-                  <button id="bg-cancel" type="button" disabled>请求取消</button>
-                </div>
-                <div class="action-group manage-actions" role="group" aria-label="查看与新建">
-                  <button id="bg-refresh" type="button" disabled><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M20 12a8 8 0 1 0-2 5"/></svg>刷新状态</button>
-                  <button id="bg-new" type="button" disabled>新建任务</button>
-                </div>
-              </div>
-            </div>
-            <div class="task-meta" id="bg-context" aria-label="工作目录、模型与执行额度">
-              <div class="meta-item"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h7l2 2h9v12H3z"/></svg><span id="bg-context-cwd" class="meta-value meta-path">正在读取工作目录…</span></div>
-              <div class="meta-item"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 9 5v8l-9 5-9-5V8zM3 8l9 5 9-5M12 13v8"/></svg><span>模型：<span id="bg-context-model" class="meta-value">等待配置</span></span></div>
-              <div class="meta-item meta-budget"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18M8 3v6M16 9v6M10 15v6"/></svg><span>模型请求上限：<span id="bg-meta-requests" class="meta-value">3</span></span><span>Token 额度：<span id="bg-meta-tokens" class="meta-value">3000000</span></span><span>总时限：<span id="bg-meta-timeout" class="meta-value">60</span> 秒</span></div>
-              <div class="meta-item meta-help"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7v1"/></svg><span>关闭页面不会取消已启动的任务</span></div>
-            </div>
-            <p id="bg-notice" class="feedback" role="status" aria-live="polite"></p>
-            <p id="bg-error" class="feedback" role="alert"></p>
-
-            <details class="run-panel" id="bg-draft-editor" open>
-              <summary><svg class="icon chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"/></svg><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 4 5 5M4 16l12-12a2 2 0 0 1 3 3L7 19l-4 1z"/></svg>任务内容与执行设置</summary>
-              <div class="panel-body">
-                <form id="bg-task-form">
-                  <fieldset id="bg-inputs" disabled>
-                    <label class="field-label" for="bg-goal">任务描述</label><textarea id="bg-goal" placeholder="描述要在后台完成的任务…" required></textarea>
-                    <label class="field-label" for="bg-json-artifact">验收 JSON 路径（可选）</label>
-                    <input id="bg-json-artifact" type="text" placeholder="例如 report.json">
-                    <label class="child-artifacts"><input id="bg-child-artifacts" type="checkbox">允许子任务在独立目录生成 JSON 产物</label>
-                    <label class="child-artifacts"><input id="bg-child-artifacts" type="checkbox">允许子任务在独立目录生成 JSON 产物</label>
-                    <div class="limits">
-                      <div><label class="field-label" for="bg-max-requests">最多模型请求</label><div class="number-field"><input id="bg-max-requests" type="number" min="1" step="1" value="3" required><span>次</span></div></div>
-                      <div><label class="field-label" for="bg-token-limit">Token 额度</label><div class="number-field token-field"><input id="bg-token-limit" type="number" min="1" step="1" value="3000000" required><span>Token</span></div></div>
-                      <div><label class="field-label" for="bg-timeout">总时限（秒）</label><div class="number-field timeout-field"><input id="bg-timeout" type="number" min="1" step="1" value="60" required><span>秒</span></div></div>
-                    </div>
-                  </fieldset>
-                </form>
-              </div>
-            </details>
-            <section id="bg-history-list" aria-label="历史任务" hidden></section>
-            <div id="bg-children" aria-label="子任务状态"></div>
-            <div id="bg-approvals" aria-label="待回答审批"></div>
-
-            <section class="run-panels" id="bg-run-details" aria-label="当前任务结果与持久记录" hidden>
-              <details class="run-panel" id="bg-result-panel" open>
-                <summary><svg class="icon chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"/></svg><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H5v18h14V8zM14 3v5h5M8 12h8M8 16h8"/></svg>本轮结果</summary>
-                <div class="panel-body"><pre id="bg-result">执行结果将在这里显示。</pre></div>
-              </details>
-              <section class="run-panel">
-                <button type="button" id="bg-artifacts">查看文件与回退点</button>
-                <div id="bg-files" class="panel-body"></div>
-              </section>
-              <details class="run-panel" id="bg-events-panel" open>
-                <summary><svg class="icon chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"/></svg><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m3 7 9-5 9 5-9 5zM3 12l9 5 9-5M3 17l9 5 9-5"/></svg>持久事件</summary>
-                <div class="panel-body"><p id="bg-events-empty" class="empty-note">任务提交后将在这里显示持久事件。</p><ol id="bg-events" class="event-list"></ol></div>
-              </details>
-              <details class="run-panel" id="bg-identity-panel">
-                <summary><svg class="icon chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"/></svg><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="7" r="4"/><path d="M4 21v-3a8 8 0 0 1 16 0v3"/></svg>当前任务身份</summary>
-                <div class="panel-body identity-body"><pre id="bg-identity"></pre><details id="bg-launch-diagnostic" class="diagnostic" hidden><summary>启动日志位置</summary><pre id="bg-launch-log"></pre></details></div>
-              </details>
-            </section>
-        </div>
         <!-- 原会话清单、计划与结果保留数据绑定；后台运行使用独立的持久任务事实。 -->
         <div hidden>
           <section id="utility-view-tasks" data-utility-view="tasks" role="tabpanel" aria-labelledby="utility-tab-tasks" tabindex="0"><div class="section-meta"><span id="tasksum"></span></div><ul id="tasks"></ul></section>
         <section id="utility-view-plan" data-utility-view="plan" role="tabpanel" aria-labelledby="utility-tab-plan" tabindex="0" hidden><div class="section-meta"><span id="plansum">暂无计划</span></div><div class="note" id="plan"></div></section>
         <section id="utility-view-outputs" data-utility-view="outputs" role="tabpanel" aria-labelledby="utility-tab-outputs" tabindex="0" hidden><div class="section-meta"><span id="outcount">0 项结果</span></div><ul id="outputs"></ul></section>
         </div>
-      </section>
       <section data-panel-content="extensions" class="rail" hidden>
         <section id="utility-view-agents" data-utility-view="agents" role="tabpanel" aria-labelledby="utility-tab-agents" tabindex="0"><div class="section-meta"><span id="agentsum"></span></div><ul id="agents"></ul></section>
         <section id="utility-view-mcp" data-utility-view="mcp" role="tabpanel" aria-labelledby="utility-tab-mcp" tabindex="0" hidden><div class="section-meta"><span id="mcpsum"></span></div><ul id="mcp"></ul></section>

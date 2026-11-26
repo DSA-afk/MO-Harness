@@ -56,6 +56,7 @@ _MIGRATION_FILES = (
     (11, "review_slots", "0011_review_slots.sql"),
     (12, "workflows", "0012_workflows.sql"),
     (13, "workflow_pairs", "0013_workflow_pairs.sql"),
+    (14, "tool_recovery", "0014_tool_recovery.sql"),
 )
 
 # 第 1 版已经使用旧字符串格式计算过身份，必须保持兼容。

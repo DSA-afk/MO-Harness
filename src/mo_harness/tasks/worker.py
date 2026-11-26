@@ -31,6 +31,8 @@ from mo_harness.storage.database import Database
 from mo_harness.storage.execution_store import ExecutionStore
 from mo_harness.storage.jsonl_io import _locked
 from mo_harness.storage.managed_child_store import writer_workspace
+from mo_harness.storage.workflow_store import pairing
+from mo_harness.tasks.workflow_tools import StageRead, StageWrite
 from mo_harness.storage.worker_store import (
     dispatch_links, review_slot,
     ExecutionLost, OwnedDatabase, WorkerOwner, answer_human_approval,
@@ -296,7 +298,8 @@ async def run_one(database, args):
         review = ManagedReviewTask(owner, provider, model, registered)
         coordinator = owner.agent == "coordinator"
         writer = owner.agent == "writer"
-        restricted = coordinator or writer
+        stage_scope = owner.workflow_scope
+        restricted = coordinator or writer or stage_scope is not None
         mcp = None
         if settings.mcp_enabled and not restricted:
             files = [Path(p).expanduser() for p in settings.mcp_files]
@@ -328,7 +331,8 @@ async def run_one(database, args):
             mcp=mcp,
             models=models,
             agents={},
-            tools={"Write": ChildArtifactWrite()} if writer else ({"Task": review} if coordinator else None),
+            tools={} if stage_scope is not None else (
+                {"Write": ChildArtifactWrite()} if writer else ({"Task": review} if coordinator else None)),
             skills={} if restricted else None,
             commands={} if restricted else None,
             system_prompt=WRITER_SYSTEM if writer else (COORDINATOR_SYSTEM if coordinator else None),
@@ -344,7 +348,13 @@ async def run_one(database, args):
         session.tools.pop("Bash", None)
         session.tools.pop("Judge", None)
         review.separate_worker = getattr(args, "dispatch_reviews", False)
-        if not writer:
+        if stage_scope is not None:
+            # 同组双 Worker 不能运行具有任意外部副作用的扩展；原配置漂移仍由 verify_profile 拒绝。
+            if settings.mcp_enabled or session.hooks.registrations:
+                raise ExecutionLost("并行文件阶段的配置包含无法隔离的 MCP 或 Hook")
+            session.tools.update(Read=StageRead(stage_scope["read"], session.permissions),
+                                 Write=StageWrite(stage_scope["write"], session.permissions))
+        elif not writer:
             review.parent_permissions = session.permissions
             session.tools["Task"] = review
         try:
@@ -568,6 +578,10 @@ def main(argv=None):
             if args.review_phase == "child":
                 with database.read() as connection:
                     slot = review_slot(dispatch_links(connection, args.task_id), args.review_invocation)
+            elif args.review_phase is None:
+                with database.read() as connection:
+                    stage_pair = pairing(connection, args.task_id)
+                    slot = stage_pair["slot"] if stage_pair else 0
             with _locked(
                 database.path.with_name(database.path.name + (".worker.1" if slot else ".worker")),
                 0.1,

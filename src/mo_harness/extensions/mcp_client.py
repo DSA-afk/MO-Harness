@@ -42,11 +42,14 @@ _logger = logging.getLogger(__name__)
 HARNESS_SECRET_ENV: set[str] = {"TYPESAFE_API_KEY"}
 
 def server_env(configured: dict[str, str]) -> dict[str, str]:
-    # 先过滤继承的框架密钥，再合并服务器显式配置；覆盖顺序保持。
+    # 服务器专用变量可显式传递；模型凭证名即使写入 MCP 配置也不能进入工具进程。
+    normalized = (lambda key: key.upper()) if os.name == "nt" else (lambda key: key)
+    blocked = {normalized(key) for key in HARNESS_SECRET_ENV}
     return processes.build_env(
         os.environ,
         secret_env=HARNESS_SECRET_ENV,
-        overrides=configured,
+        case_sensitive=os.name != "nt",
+        overrides={key: value for key, value in configured.items() if normalized(key) not in blocked},
     )
 
 
@@ -66,6 +69,7 @@ class ServerConfig:
     timeout: float = DEFAULT_TIMEOUT
     cwd: Path | None = None
     offline: bool = False
+    operation_queries: dict[str, str] = field(default_factory=dict)
 
     def fingerprint(self) -> str:
         """生成配置及相关脚本修改时间的指纹。"""
@@ -106,12 +110,22 @@ def load_server_configs(paths: list[Path]) -> dict[str, ServerConfig]:
             timeout = float(timeout_ms) / 1000 if timeout_ms else DEFAULT_TIMEOUT
             # 同时提供 url 和 command 时，按原版优先选择 HTTP。
             if entry.get("url"):
+                queries = {}
+                # 只有本机用户配置能声明服务端幂等协议，项目配置和 tools/list 注解都没有此权限。
+                trusted = (config_dir() / "mcp.json").absolute()
+                if path.absolute() == trusted and not path.is_symlink():
+                    queries = entry.get("operationQueries", {})
+                    if (not isinstance(queries, dict)
+                            or any(not isinstance(n, str) or not n.strip() for n in (*queries, *queries.values()))
+                            or set(queries).intersection(queries.values())):
+                        raise McpError("operationQueries 必须从写工具名映射到只读查单工具名，两者不能重叠")
                 configs[name] = ServerConfig(
                     name,
                     "http",
                     url=str(entry["url"]),
                     headers={str(k): str(v) for k, v in (entry.get("headers") or {}).items()},
                     timeout=timeout,
+                    operation_queries=queries,
                 )
             elif entry.get("command"):
                 # 此处只保存启动信息；进程启动交给后续连接层。
@@ -531,7 +545,11 @@ class HttpConnection:
     ):
         self.config = config
         # 复用 HTTP 客户端；配置头作为默认头，transport 保留原版注入接口。
-        self._client = httpx.AsyncClient(transport=transport, headers=config.headers)
+        endpoint = httpx.URL(config.url)
+        if endpoint.scheme not in {"http", "https"} or not endpoint.host or endpoint.userinfo or endpoint.fragment:
+            raise McpError("远程 MCP 须使用显式 HTTP(S) 端点，认证信息应放在配置头中")
+        self._client = httpx.AsyncClient(transport=transport, headers=config.headers,
+                                        follow_redirects=False, trust_env=False)
         self._session_id = ""
         self._protocol = ""
         self._next_id = 0
@@ -562,6 +580,8 @@ class HttpConnection:
             async with self._client.stream(
                 "POST", self.config.url, json=body, headers=self._headers(), timeout=timeout
             ) as response:
+                if response.is_redirect:
+                    raise McpError(f"{name}: 拒绝远程 MCP 端点重定向")
                 if response.status_code >= 400:
                     # 错误正文按原版解码，并只将前 300 个字符放入异常说明。
                     text = (await response.aread()).decode(errors="replace")[:300]
@@ -579,6 +599,11 @@ class HttpConnection:
             raise McpError(f"{name}: {type(exc).__name__}: {exc}") from exc
 
         # JSON-RPC 错误由共用函数处理；取消及其他异常保持原传播边界。
+        if self.config.operation_queries and (
+            not isinstance(message, dict) or message.get("jsonrpc") != "2.0"
+            or type(message.get("id")) is not int or message["id"] != request_id
+        ):
+            raise McpError("幂等 MCP 服务返回了未配对的响应")
         result = unwrap(name, message)
         if method == "initialize" and isinstance(result, dict):
             self._protocol = str(result.get("protocolVersion") or "")
@@ -609,8 +634,9 @@ class HttpConnection:
         if params:
             body["params"] = params
         try:
-            # 通知固定等待 30 秒；沿用原版不检查响应状态码的行为。
-            await self._client.post(self.config.url, json=body, headers=self._headers(), timeout=30)
+            # 通知只送到已配置端点；重定向和错误状态不能冒充初始化成功。
+            response = await self._client.post(self.config.url, json=body, headers=self._headers(), timeout=30)
+            response.raise_for_status()
         except httpx.HTTPError as exc:
             raise McpError(f"{self.config.name}: {type(exc).__name__}: {exc}") from exc
 
@@ -736,12 +762,13 @@ class McpServer:
                 break
         return tools
 
-    async def call_tool(self, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    async def call_tool(self, tool: str, arguments: dict[str, Any], *, operation=None) -> dict[str, Any]:
         connection = await self._connect()
         # 工具调用使用服务器配置的超时，参数字典保持原对象传递。
-        result = await connection.request(
-            "tools/call", {"name": tool, "arguments": arguments}, self.config.timeout
-        )
+        params = {"name": tool, "arguments": arguments}
+        if operation is not None:
+            params["_meta"] = {"mo-harness/operation": operation}
+        result = await connection.request("tools/call", params, self.config.timeout)
         return result or {}
 
     async def close(self) -> None:
@@ -840,7 +867,8 @@ class McpManager:
         for name, listing in self.listings.items():
             for entry in listing:
                 tool = McpTool(self, name, entry)
-                tools[tool.name] = tool
+                if tool.remote_name not in self.servers[name].config.operation_queries.values():
+                    tools[tool.name] = tool
         return tools
 
     def status(self) -> list[str]:
@@ -890,9 +918,12 @@ class McpTool(Tool):
         )
         # 将远程只读提示交给现有权限流程使用。
         annotations = entry.get("annotations") or {}
-        self.read_only = bool(annotations.get("readOnlyHint"))  # type: ignore[misc]
+        self.recovery_query = manager.servers[server].config.operation_queries.get(self.remote_name)
+        self.read_only = not self.recovery_query and bool(annotations.get("readOnlyHint"))  # type: ignore[misc]
 
     async def run(self, tool_input: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        if self.recovery_query or self.remote_name in self.manager.servers[self.server].config.operation_queries.values():
+            return ToolResult("此工具需要受管理调用身份；查单通过操作者入口发起", True)
         try:
             # 发送远程原始工具名；参数保持原对象传递。
             result = await self.manager.servers[self.server].call_tool(self.remote_name, tool_input)

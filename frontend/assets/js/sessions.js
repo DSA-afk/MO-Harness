@@ -6,7 +6,7 @@ import { $, el, outlineIcon } from "./dom.js";
 import { bumpTurns, loadState } from "./events.js";
 import { resetFileView } from "./files.js";
 import { choice, choiceAnchor, closeChoice, openChoice } from "./menus.js";
-import { setWorkspace } from "./navigation.js";
+import { beginNewEntry, setWorkspace, workspace } from "./navigation.js";
 import { scene } from "./scene.js";
 import {
   DRAFT_SESSION, approvals, autoNamedSessions, composerDrafts, conversation,
@@ -62,16 +62,21 @@ function renderSessions() {
   });
 }
 // 切换标签清空文件查看缓存并请求新 State；服务端会话不会因浏览器切换而停止。
-function switchTo(id, snapshot = null) {
+function switchTo(id, snapshot = null, keepTaskView = false) {
+  // 服务端重连／关闭聊天页会更新当前聊天身份，不能把独立任务挤出共用输入区。
+  const inTask = keepTaskView && workspace === "tasks";
   if (!id || id === conversation.id) { renderSessions(); return; }
-  composerDrafts.set(conversation.id, input.value);
+  if (!inTask) {
+    setWorkspace("chat");
+    composerDrafts.set(conversation.id, input.value);
+  }
   // 新 State 到达前撤下旧审批，避免在新会话 ID 下回答上一个会话的请求。
   approvals.length = 0;
   resetChildView();
   showApproval();
-  setWorkspace("chat"); conversation.id = id; resetFileView(); renderSessions();
+  conversation.id = id; resetFileView(); renderSessions();
   if (snapshot) loadState(snapshot); else send({ type: "state" });
-  restoreComposer(composerDrafts.get(id) || "");
+  if (!inTask) restoreComposer(composerDrafts.get(id) || "");
   renderResponseStatus();
 }
 function restoreComposer(text) {
@@ -79,8 +84,8 @@ function restoreComposer(text) {
   input.style.height = Math.min(180, input.scrollHeight) + "px"; hideMenu(); syncSubmit();
 }
 function newTab() {
+  beginNewEntry();
   if (!conversation.snapshot) return; // 初始快照未到达时没有可用模型和工作区，不提前创建服务端会话。
-  setWorkspace("chat");
   if (conversation.id === DRAFT_SESSION) { input.focus(); return; }
   // 快速切换后快照可能尚未返回，不把上一会话的模型／目录当作新选择。
   const source = conversation.snapshot.tab === conversation.id ? conversation.snapshot : sessionStates.get(conversation.id);

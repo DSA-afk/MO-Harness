@@ -41,6 +41,14 @@ def _event(connection, task_id, kind, payload, attempt_id=None):
     )
 
 
+def check_start_limits(budget, max_requests, token_limit, seconds):
+    # 新任务的声明是上限。旧 CLI 提交可以在首次启动时给出具体限额。
+    declared = budget.get("execution_limits")
+    if declared and (max_requests > declared["max_requests"] or token_limit > declared["token_limit"]
+                     or seconds > declared["timeout"]):
+        raise TaskStoreError("启动限额不能超过任务提交时登记的上限")
+
+
 def _move(connection, task_id, version, source, target, kind, payload, attempt_id=None):
     # 状态表检查迁移形状；本模块各调用处另核验执行或取消事实。
     validate_task_transition(TaskStatus(source), TaskStatus(target))
@@ -51,6 +59,12 @@ def _move(connection, task_id, version, source, target, kind, payload, attempt_i
     )
     if changed.rowcount != 1:
         raise ExecutionLost("任务版本或状态已变化")
+    if source == "running" and target in {"recovering", "cancelled", "failed", "paused"}:
+        # 执行者离开时，旧版本的未回答请求随之失效。保留原快照的 unanswered 事实。
+        run = connection.execute("SELECT deadline FROM background_runs WHERE task_id = ? AND attempt_id = ?",
+                                 (task_id, attempt_id)).fetchone()
+        reason = "expired" if run and run["deadline"] <= time.time() else "owner_closed"
+        _invalidate_approvals(connection, task_id, reason)
     _event(connection, task_id, kind, payload, attempt_id)
     return version + 1
 
@@ -170,7 +184,7 @@ def request_cancel(database, session_id, task_id, request_key, *, source="backgr
         links = review_links(connection, task_id) if task["status"] in {"queued", "waiting_children", "needs_review"} else []
         # 兄弟先异常退出会把父标为待核对；用户仍须能停止另一条正在运行的请求。
         active_sibling = task["status"] == "needs_review" and any(r["child_status"] == "running" for r in links)
-        if task["status"] not in {"queued", "running", "waiting_children"} and not active_sibling:
+        if task["status"] not in {"queued", "running", "paused", "waiting_children"} and not active_sibling:
             raise TaskStoreError("当前入口只取消排队或正在执行的任务")
         stamp = datetime.now(UTC).isoformat()
         actor = getpass.getuser()
@@ -181,17 +195,28 @@ def request_cancel(database, session_id, task_id, request_key, *, source="backgr
         _event(connection, task_id, "background_cancel_requested", {
             "request_key": request_key, "requested_by": actor, "source": source,  # 由受信任调用入口固定，不读取客户端自报身份。
         })
+        _invalidate_approvals(connection, task_id, "cancelled", descendants=True)
         settled_here = False
         if links:
             settled_here = _cancel_review_wait(connection, links)
-        elif task["status"] == "queued":
-            # 未领取、没有尝试记录的排队任务没有在途执行。
-            if connection.execute(
+        elif task["status"] in {"queued", "paused"}:
+            # 首次排队或手动暂停的已完成运行段可安全取消；未知槽仍须人工核对。
+            active = connection.execute(
+                "SELECT 1 FROM background_runs r JOIN tasks t USING(task_id) "
+                "WHERE t.root_task_id=? AND r.finished_at IS NULL LIMIT 1", (task_id,),
+            ).fetchone()
+            resumed = connection.execute(
+                "SELECT 1 FROM task_events WHERE task_id=? AND event_type='background_resume_queued' LIMIT 1",
+                (task_id,),
+            ).fetchone()
+            if active or (task["status"] == "queued" and not resumed and connection.execute(
                 "SELECT 1 FROM run_attempts WHERE task_id = ?", (task_id,),
-            ).fetchone():
-                raise TaskStoreError("排队任务已有执行记录，须先核对")
-            _move(connection, task_id, task["version"], "queued", "cancelled",
-                  "background_cancel_completed", {"before_execution": True})
+            ).fetchone()):
+                raise TaskStoreError("排队任务尚有待核对的执行")
+            _move(connection, task_id, task["version"], task["status"], "cancelled",
+                  "background_cancel_completed", {"before_execution": not bool(connection.execute(
+                      "SELECT 1 FROM run_attempts WHERE task_id=? LIMIT 1", (task_id,),
+                  ).fetchone())})
             settled_here = True
     # 即时取消没有后续 Worker 收尾，提交取消事实后由此入口补投日志。
     if settled_here:
@@ -245,6 +270,22 @@ def _finish_cancelled_reviews(connection, task_id, version, status, links):
           payload, links[0]["parent_attempt"])
     
 
+def _invalidate_approvals(connection, task_id, reason, *, descendants=False):
+    rows = connection.execute(
+        "SELECT a.approval_id, a.invocation_id, a.input_hash, a.stage, i.task_id, i.attempt_id "
+        "FROM approval_requests a JOIN tool_invocations i USING(invocation_id) JOIN tasks t USING(task_id) "
+        "WHERE (i.task_id = ? OR (? AND t.root_task_id = ?)) AND a.completed_at IS NULL "
+        "AND NOT EXISTS (SELECT 1 FROM task_events e WHERE e.task_id = i.task_id "
+        "AND e.event_type = 'tool_approval_invalidated' AND json_extract(e.payload_json, '$.approval_id') = a.approval_id)",
+        (task_id, descendants, task_id),
+    ).fetchall()
+    for row in rows:
+        _event(connection, row["task_id"], "tool_approval_invalidated", {
+            "approval_id": row["approval_id"], "invocation_id": row["invocation_id"], "input_hash": row["input_hash"],
+            "stage": row["stage"], "disposition": reason,
+        }, row["attempt_id"])
+
+
 def list_human_approvals(database, session_id, task_id):
     """读取本任务尚无回答的人工审批快照；列出不代表仍可批准。"""
     with TaskService(database).task_view(session_id, task_id) as (connection, _):
@@ -257,7 +298,9 @@ def load_pending_approvals(connection, task_id):
         "SELECT a.*, i.tool_name FROM approval_requests a "
         "JOIN tool_invocations i USING(invocation_id) "
         "JOIN tasks t USING(task_id) WHERE (i.task_id = ? OR t.root_task_id = ?) AND a.stage = 'human_approval' "
-        "AND a.completed_at IS NULL ORDER BY a.created_at, a.approval_id",
+        "AND a.completed_at IS NULL AND NOT EXISTS (SELECT 1 FROM task_events e WHERE e.task_id = i.task_id "
+        "AND e.event_type = 'tool_approval_invalidated' AND json_extract(e.payload_json, '$.approval_id') = a.approval_id) "
+        "ORDER BY a.created_at, a.approval_id",
         (task_id, task_id),
     )
     questions = []
@@ -338,7 +381,7 @@ def answer_human_approval( database, session_id, task_id, approval_id, allowed, 
             "invocation_id": row["invocation_id"],
             "invocation_version": row["invocation_version"],
             "input_hash": row["input_hash"], "stage": "human_approval",
-            "answered_by": getpass.getuser(), "source": source,
+            "answered_by": getpass.getuser(), "source": source, "allowed": allowed,
         }, row["attempt_id"])
     return {"approval_id": approval_id, "allowed": allowed,
             "completed_at": stamp, "created": True}
@@ -452,6 +495,8 @@ class WorkerOwner:
                 previous = connection.execute(
                     "SELECT * FROM background_runs WHERE task_id=? ORDER BY token DESC LIMIT 1", (task_id,),
                 ).fetchone()
+                if previous is None:
+                    check_start_limits(json.loads(task["budget_json"]), max_requests, token_limit, seconds)
                 if previous is not None and previous["finished_at"] and not previous["uncertain"]:
                     saved = json.loads(previous["result_json"] or "{}")
                     if saved.get("reason") == "manual_pause":

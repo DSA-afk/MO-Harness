@@ -66,18 +66,29 @@ def verify_acceptance(connection, task_id, attempt_id, legacy_path, spec, permis
         elif kind == "child":
             # 明确目标匹配直属子任务及已配对的原 Task 结果。重复的同名子任务须全部通过。
             rows = connection.execute(
-                "SELECT c.task_id, c.status, r.content FROM tasks c LEFT JOIN tool_invocations i "
+                "SELECT c.task_id, c.session_id, c.status, r.content, end.attempt_id FROM tasks c LEFT JOIN tool_invocations i "
                 "ON c.task_id = 'review-' || i.invocation_id AND i.task_id = c.parent_task_id "
                 "LEFT JOIN tool_results r ON r.invocation_id = i.invocation_id AND r.result_ref = i.result_ref "
+                "LEFT JOIN task_events end ON end.task_id = c.task_id AND end.event_type = 'managed_child_result_saved' "
+                "AND json_extract(end.payload_json,'$.result_ref') = r.result_ref "
                 "WHERE c.parent_task_id = ? AND c.goal = ? ORDER BY c.task_id", (task_id, check["goal"]),
             ).fetchall()
-            passed = bool(rows) and all(
-                row["status"] == "succeeded" and row["content"] and json.loads(row["content"]).get("unresolved") == []
-                for row in rows
-            )
-            evidence = {"passed": bool(passed), "task_ids": [row["task_id"] for row in rows]}
-            if not passed:
-                evidence["reason"] = "直接子任务缺失、尚未成功或仍有未决事项"
+            evidence = {"passed": bool(rows), "task_ids": [row["task_id"] for row in rows]}
+            for row in rows:
+                data = json.loads(row["content"]) if row["content"] else {}
+                if (row["status"] != "succeeded" or not row["attempt_id"] or data.get("status") != "succeeded"
+                        or data.get("child_session_id") != row["session_id"] or data.get("unresolved") != []):
+                    evidence["passed"] = False
+                    break
+                # 即使子 Worker 的历史终态为成功，父验收仍须按当前 Read 权限核对原引用的实际文件。
+                for ref in data["artifact_refs"]:
+                    actual = verify_artifact(connection, row["task_id"], row["attempt_id"],
+                                             {"kind": "json", "path": ref["path"]}, permissions)
+                    if not actual["passed"] or actual["artifact_ref"] != ref["ref"] or actual["sha256"] != ref["sha256"]:
+                        evidence.update(passed=False, reason="子任务交付的产物引用已失效")
+                        break
+            if not evidence["passed"]:
+                evidence.setdefault("reason", "直接子任务缺失、尚未成功或仍有未决事项")
         else:
             # 预检不能启动命令；完成时只消费此次尝试中受信任 Hook 确认返回的退出状态。
             rows = connection.execute(

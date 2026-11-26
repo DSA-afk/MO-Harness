@@ -11,6 +11,8 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
 from mo_harness.interfaces.web import server
 from mo_harness.config import CONTEXT_WINDOW, CONTEXT_SOFT_BUDGET, load_models
@@ -39,7 +41,7 @@ def app_for(f, monkeypatch, *, with_task_db=True):
     monkeypatch.chdir(f.root)
     # 普通交互标签不启动；后台 API 使用真实路由、存储及独立启动器。
     session = SimpleNamespace(
-        settings=SimpleNamespace(max_tabs=6), mcp=None,
+        settings=SimpleNamespace(max_tabs=6), mcp=None, cancel=lambda: None,
         bus=SimpleNamespace(subscribe=lambda callback: None),
         requested_cwd=f.root, model=SimpleNamespace(id="process-fixture"),
     )
@@ -54,6 +56,35 @@ def client_for(app):
         transport=httpx.ASGITransport(app=app),
         base_url="http://127.0.0.1:8765", headers=HEADERS,
     )
+
+
+def test_background_subscription_rejects_unowned_or_unauthorized_cursors(prepared, monkeypatch):
+    f = prepared()
+    app = app_for(f, monkeypatch)
+    origin = "http://127.0.0.1:8765"
+    base = "ws://127.0.0.1:8765" + BASE + "/sessions/"
+    owner = f.session_id + "/tasks/" + f.task_id + "/subscribe"
+    with TestClient(app, base_url=origin) as client:
+        for path, headers, token, seq in [
+            (owner, {"origin": origin, "host": "other.example"}, "api-fixture", 0),
+            (owner, {"origin": "https://other.example"}, "api-fixture", 0),
+            (owner, {}, "api-fixture", 0),
+            (owner, {"origin": origin}, "wrong-token", 0),
+            ("missing/tasks/" + f.task_id + "/subscribe", {"origin": origin}, "api-fixture", 0),
+            (owner, {"origin": origin}, "api-fixture", 100),
+        ]:
+            with pytest.raises(WebSocketDisconnect) as closed:
+                with client.websocket_connect(base + path, headers=headers) as ws:
+                    ws.send_json({"token": token, "after_seq": seq})
+                    ws.receive_json()
+            assert closed.value.code == 1008
+        with client.websocket_connect(base + owner, headers={"origin": origin}) as ws:
+            ws.send_json({"token": "api-fixture", "after_seq": 0})
+            first = ws.receive_json()
+            assert first["task"]["task_id"] == f.task_id and first["events"]
+            ws.send_text("refresh")
+            next_page = ws.receive_json()
+            assert next_page["events"] == [] and next_page["next_after_seq"] == first["next_after_seq"]
 
 
 def test_page_enable_is_explicit_authenticated_and_idempotent(tmp_path, monkeypatch):
@@ -315,6 +346,64 @@ def test_http_json_artifact_acceptance(
                 assert payload["passed"] is False and reason in payload["reason"]
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("scenario", ["pass", "blocked"])
+def test_multiple_acceptance_checks_and_safe_audit(prepared, monkeypatch, scenario):
+    f = prepared(gate_at=0)
+    f.state.write_path = "report.json"
+    marker = "private-acceptance-evidence-147"
+    f.state.write_content = json.dumps({"report": marker})
+    app = app_for(f, monkeypatch)
+    script = f.root / "verify_report.py"
+    script.write_text("import json\nfrom pathlib import Path\nassert 'report' in json.loads(Path('report.json').read_bytes())\n",
+                      encoding="utf-8")
+    command = subprocess.list2cmdline([sys.executable, "-B", str(script)])
+    config = {"hooks": {"before_task_complete": [{"hooks": [{"type": "command", "command": command}]}]}}
+    (f.root / "config/hooks.json").write_text(json.dumps(config), encoding="utf-8")
+
+    async def run():
+        async with client_for(app) as client:
+            session = (await client.post(BASE + "/sessions")).json()["session_id"]
+            submit_path = f"{BASE}/sessions/{session}/tasks"
+            checks = [
+                {"id": "exists", "kind": "file", "path": "report.json"},
+                {"id": "fields", "kind": "json", "path": "report.json", "fields": ["report"]},
+                {"id": "body", "kind": "text", "path": "report.json", "contains": marker},
+                {"id": "optional", "kind": "file", "path": "missing.txt", "required": False},
+                {"id": "test", "kind": "command", "sha256": hashlib.sha256(command.encode()).hexdigest()
+                 if scenario == "pass" else "0" * 64},
+            ]
+            body = {"goal": "生成报告", "request_key": "spec", "acceptance_spec": {"checks": checks}}
+            if scenario == "pass":
+                body["execution_limits"] = {"max_requests": 3, "token_limit": 3 * CONTEXT_WINDOW, "timeout": 30}
+            if scenario == "blocked":
+                bad = {"checks": [{"id": "cmd", "kind": "command", "command": "unapproved-command"}]}
+                assert (await client.post(submit_path, json={**body, "acceptance_spec": bad})).status_code == 400
+            submitted = await client.post(submit_path, json=body)
+            assert submitted.status_code == 201, submitted.text
+            task_id = submitted.json()["task"]["task_id"]
+            path = submit_path + "/" + task_id
+            assert (await client.post(submit_path, json=body)).status_code == 200
+            if scenario == "pass":
+                limits = body["execution_limits"]
+                assert (await client.get(path + "/snapshot")).json()["limits"] == limits
+                assert (await client.post(path + "/start", json={**limits, "max_requests": 4})).status_code == 409
+                assert not f.state.calls
+            assert (await client.post(submit_path, json={**body, "acceptance_spec": {"checks": checks[:1]}})).status_code == 409
+            args = f.run_args(task_id)
+            args[args.index("--session") + 1] = session
+            finished = f.invoke("mo_harness.tasks.supervisor", "run", *args)
+            assert finished["task_status"] == ("succeeded" if scenario == "pass" else "paused")
+            end = (await client.get(path + "/events")).json()["events"][-1]["payload"]
+            assert [check["passed"] for check in end["checks"]] == [True, True, True, False, scenario == "pass"]
+            assert end["completion_hook"]["status"] == "passed"
+            audit = (await client.get(path + "/audit")).json()
+            assert marker not in json.dumps(audit) and command not in json.dumps(audit)
+            assert any(e.get("input_hash") and e["tool_name"] == "Write" and e["logical_operation_id"]
+                       and e["recovery_capability"] == "file_checkpoint" for e in audit["events"])
+            assert (await client.get(path + "/audit", params={"after_seq": audit["next_after_seq"]})).json()["events"] == []
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize(

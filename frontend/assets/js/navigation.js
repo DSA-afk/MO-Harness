@@ -1,5 +1,5 @@
 import * as backgroundRun from "./background.js";
-import { hideMenu, input } from "./composer.js";
+import { hideMenu, input, syncSubmit } from "./composer.js";
 import { $, el, motionEase, motionPreference, reduce, revealSurface } from "./dom.js";
 import { applyEditorTheme, editor, setFileTree, view } from "./files.js";
 import {
@@ -7,6 +7,7 @@ import {
   toggleWorkspaceMenu, usagePopover,
 } from "./menus.js";
 import { newTab } from "./sessions.js";
+import { DRAFT_SESSION, conversation } from "./session-state.js";
 
 /* ---------------- 展示工作区：不发送新协议，只切换原有界面的可见性 ---------------- */
 
@@ -24,7 +25,7 @@ function syncEmptyChat() {
   }
 }
 new MutationObserver(syncEmptyChat).observe($("log"), { childList: true });
-const workspaceNode = (name) => name === "chat" ? $("chat-workspace") : name === "files" ? $("files-workspace") : $("utility-panel");
+const workspaceNode = (name) => ["chat", "tasks"].includes(name) ? $("chat-workspace") : name === "files" ? $("files-workspace") : $("utility-panel");
 function transitionWorkspace(previous, next) {
   const to = workspaceNode(next);
   // 逻辑状态立即交接；CSS 只保留短暂退场画面，输入、消息和编辑器实例均不重建。
@@ -32,6 +33,12 @@ function transitionWorkspace(previous, next) {
   if (previous !== next && workspaceNode(previous) === to) revealSurface(to, 0, 4);
 }
 let workspace = "chat";
+// 只有用户点“新建会话”才请求一份空任务。普通返回任务页沿用原观察记录。
+let freshTaskOnEntry = false;
+function beginNewEntry() {
+  freshTaskOnEntry = true;
+  setWorkspace("chat");
+}
 const pageScrollPositions = new Map();
 let sidebarPreference = null;
 try { const saved = localStorage.getItem("mo-harness-sidebar"); if (saved === "expanded" || saved === "collapsed") sidebarPreference = saved; } catch (_) {}
@@ -157,25 +164,37 @@ function renderUtilityTabs(group) {
 function openPanel(name, launcher) {
   setWorkspace(name === "sessions" ? "chat" : name);
 }
-function setWorkspace(next) {
+function setWorkspace(next, { freshTask = freshTaskOnEntry } = {}) {
   if (next === "settings") { toggleWorkspaceMenu(); return; }
   closeWorkspaceMenu(false);
   if (!["chat", "files", "tasks", "extensions", "settings"].includes(next)) return;
   const previousFocus = document.activeElement, previous = workspace;
+  if (previous === "tasks" && next !== "tasks") backgroundRun.close();
   if (workspaceNode(previous) === $("utility-panel")) pageScrollPositions.set(previous, $("utility-panel").querySelector(".utility-scroll").scrollTop);
   closeChoice(false); closeUsage(false); hideMenu(); workspace = next;
-  if (["tasks", "extensions", "settings"].includes(next)) {
-    $("panel-title").textContent = { tasks: "后台运行", extensions: "Agent 与扩展", settings: "设置" }[next];
+  if (next === "tasks" || next === "chat") {
+    const taskMode = next === "tasks";
+    $("chat-workspace").dataset.entryMode = taskMode ? "task" : "chat";
+    $("chat-workspace").setAttribute("aria-label", taskMode ? "后台任务" : "Agent 对话");
+    $("entry-task").checked = taskMode;
+    $("entry-chat").checked = !taskMode;
+    $("background-run").hidden = !taskMode;
+    if (taskMode && previous !== "tasks") {
+      freshTaskOnEntry = false;
+      backgroundRun.open({fresh: freshTask && (conversation.id === DRAFT_SESSION || !conversation.snapshot)});
+    }
+  } else if (next === "extensions") {
+    $("panel-title").textContent = "Agent 与扩展";
     document.querySelectorAll("[data-panel-content]").forEach((node) => { node.hidden = node.dataset.panelContent !== next; });
     renderUtilityTabs(next); $("utility-panel").dataset.kind = next;
-    if (next === "tasks") backgroundRun.open();
   }
+  syncSubmit();
   transitionWorkspace(previous, next);
   document.querySelectorAll("[data-workspace]").forEach((button) => { const active = button.dataset.workspace === next; button.classList.toggle("active", active); if (active) button.setAttribute("aria-current", "page"); else button.removeAttribute("aria-current"); });
   $("fold").setAttribute("aria-expanded", String(next === "files"));
   // 可见导航保持焦点；内容控件被隐藏时才将焦点交给目标页。
   if (previousFocus !== document.body && (previousFocus.closest("[inert]") || !previousFocus.getClientRects().length)) {
-    (next === "chat" ? $("input") : next === "files" ? view === "result" ? $("result") : $("viewer") : $("panel-title")).focus();
+    (next === "chat" ? input : next === "tasks" ? $("entry-task") : next === "files" ? view === "result" ? $("result") : $("viewer") : $("panel-title")).focus();
   }
   if (workspaceNode(next) === $("utility-panel")) $("utility-panel").querySelector(".utility-scroll").scrollTop = pageScrollPositions.get(next) || 0;
   requestAnimationFrame(() => { if (editor && workspace === "files") editor.layout(); });
@@ -189,7 +208,9 @@ document.querySelectorAll("[data-workspace]").forEach((b) => {
   };
 });
 // 新建只进入本地空白草稿；首次提交时才复用 tab_new 创建真实会话。
-$("nav-new").onclick = () => { setWorkspace("chat"); newTab(); $("input").focus(); };
+$("nav-new").onclick = newTab;
+$("entry-chat").onchange = () => setWorkspace("chat");
+$("entry-task").onchange = () => setWorkspace("tasks");
 document.querySelectorAll("[data-panel]").forEach((b) => { b.onclick = () => openPanel(b.dataset.panel, b); });
 $("close-panel").onclick = () => closePanel(); $("panel-backdrop").onclick = () => closePanel();
 // 面板打开时 Esc 先关闭面板，不让同一次按键同时取消后台任务。
@@ -208,5 +229,5 @@ document.addEventListener("keydown", (e) => {
 }, true);
 
 export {
-  applyTheme, setWorkspace, workspace,
+  applyTheme, beginNewEntry, setWorkspace, workspace,
 };

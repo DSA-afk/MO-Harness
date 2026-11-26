@@ -202,6 +202,7 @@ def test_lost_owner_rolls_back_transaction_and_refuses_transcript(prepared, tmp_
 
 
 def test_cancel_waiting_approval_keeps_unanswered_fact_and_review_slot(prepared, monkeypatch, tmp_path):
+    from mo_harness.storage.work_state import read_work_state
     database, service, registered, task, args = prepared("default")
     monkeypatch.setattr(worker, "OpenAICompatProvider", lambda secrets: WriteThenAnswer())
 
@@ -214,6 +215,8 @@ def test_cancel_waiting_approval_keeps_unanswered_fact_and_review_slot(prepared,
                         "SELECT approval_id FROM approval_requests "
                         "WHERE stage = 'human_approval' AND completed_at IS NULL",
                     ).fetchone()
+                    if waiting:
+                        assert waiting["approval_id"] in read_work_state(connection, args.task_id)["pending_approvals"]
                 if waiting:
                     request_cancel(database, args.session, args.task_id, "cancel")
                     # 取消已提交时，迟到的明确回答也不能解除等待中的工具调用。
@@ -242,6 +245,11 @@ def test_cancel_waiting_approval_keeps_unanswered_fact_and_review_slot(prepared,
         ).fetchone()
         run = connection.execute("SELECT * FROM background_runs").fetchone()
         call = connection.execute("SELECT status FROM tool_invocations").fetchone()
+        assert read_work_state(connection, args.task_id)["pending_approvals"] == []
     assert approval["completed_at"] is None
+    audit = service.read_audit(args.session, args.task_id)["events"]
+    invalid, = [event for event in audit if event["event_type"] == "tool_approval_invalidated"]
+    assert invalid["approval_id"] == approval["approval_id"] and invalid["disposition"] == "cancelled"
+    assert worker.list_human_approvals(database, args.session, args.task_id) == []
     assert run["finished_at"] is None and run["uncertain"] == 1
     assert run["cancel_observed_at"] is not None and call["status"] == "proposed"

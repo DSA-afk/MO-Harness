@@ -11,10 +11,11 @@ import sqlite3
 import time
 import uuid
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
+from mo_harness.storage.jsonl_io import JsonlWriteError, _locked
 from mo_harness.storage.migrations import (
     Migration as Migration,
     MigrationError,
@@ -166,7 +167,7 @@ class Database:
         """初始化或升级；发生升级备份时返回备份路径。"""
         self.path.parent.mkdir(parents=True, exist_ok=True)
 
-        with self._connection("rwc") as connection:
+        with ExitStack() as run_locks, self._connection("rwc") as connection:
             # 先取得写事务，再核对版本，避免两个初始化者同时应用迁移。
             connection.execute("BEGIN IMMEDIATE")
             applied = _history(connection)
@@ -180,6 +181,13 @@ class Database:
             if current:
                 if backup_dir is None:
                     raise DatabaseError("升级已有数据库必须指定 backup_dir")
+                # 已启动的旧执行者可能正等待模型或审批。持有执行进程锁才可升级，
+                # 让旧 Worker 保持可提交，不在其中途改变数据库契约。
+                try:
+                    for slot in ("supervisor", "worker", "worker.1"):
+                        run_locks.enter_context(_locked(self.path.with_name(self.path.name + "." + slot), 0.1))
+                except (JsonlWriteError, TimeoutError) as error:
+                    raise DatabaseError("后台执行者仍持有运行锁，请待其停止后升级") from error
                 # 尚未执行迁移写入；保留写锁期间取得升级前的已提交快照。
                 backup = self._backup(
                     Path(backup_dir).expanduser().absolute(),

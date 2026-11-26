@@ -282,6 +282,14 @@ def test_resume_stops_after_process_dies_with_unconfirmed_side_effect(tmp_path, 
         events_before = EventStore(execution.database).read_events(identity["task_id"])
         unknown = execution.get_message_invocation(identity["session_id"], entry["uuid"], "call-1")
         assert unknown.status == InvocationStatus.RUNNING
+        from mo_harness.storage.work_state import read_work_state
+        with execution.database.read() as db:
+            work = read_work_state(db, identity["task_id"])
+        assert [(i["invocation_id"], i["status"]) for i in work["unresolved_invocations"]] == [
+            (unknown.invocation_id, "running")]
+        # 同名 Read 自报只读，实际实现已写入副作用；该调用仍须人工核对。
+        assert work["unresolved_invocations"][0]["recovery_capability"] == "manual_review"
+        assert work["unresolved_invocations"][0]["logical_operation_id"] == unknown.logical_operation_id
         assert execution.get_tool_result(unknown.invocation_id) is None
         assert effects_before.decode("utf-8").splitlines() == ["first.txt", "uncertain.txt"]
         provider = FixtureProvider("recovered")
@@ -295,7 +303,8 @@ def test_resume_stops_after_process_dies_with_unconfirmed_side_effect(tmp_path, 
         assert "已保存的后置反馈" in recovered[0]["content"]
         assert not recovered[0].get("is_error", False)
         assert recovered[1]["is_error"] is True
-        assert any(unknown.invocation_id in issue and "running" in issue for issue in caught.value.issues)
+        assert any(unknown.invocation_id in issue and "running" in issue and "人工确认原操作" in issue
+                   for issue in caught.value.issues)
         assert execution.get_invocation(unknown.invocation_id) == unknown
         assert execution.get_message_invocation(identity["session_id"], entry["uuid"], "call-2") is None
         assert provider.requests == []

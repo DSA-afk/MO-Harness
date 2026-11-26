@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import getpass
 import json
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
 from mo_harness.runtime.background_config import capture_runtime
-from mo_harness.runtime.file_checkpoints import preview_file_checkpoint, rewind_file_checkpoint
+from mo_harness.runtime.file_checkpoints import (
+    preview_file_checkpoint, rewind_file_checkpoint, rewind_file_selection, reconcile_file_restore,
+)
 from mo_harness.config import config_dir, load_settings
 from mo_harness.security.permissions import Permissions, load_extra_deny
 from mo_harness.storage.execution_store import ExecutionStore
@@ -94,13 +96,14 @@ def control_task(database, session_id, task_id, action, key, version, note="", *
     return receipt
 
 
-def checkpoint_action(database, session_id, task_id, invocation_id, *, restore=False):
+@contextmanager
+def _checkpoint_access(database, session_id, task_id, change):
     service = TaskService(database)
     with ExitStack() as stack:
-        if restore:
+        if change:
             _exclusive(stack, database)
         task = service.get_task(session_id, task_id)
-        if restore and task.status.value not in {"paused", "failed", "succeeded", "cancelled"}:
+        if change and task.status.value not in {"paused", "failed", "succeeded", "cancelled"}:
             raise TaskStoreError("只能回退已停止执行且归属清楚的任务")
         profile = service.get_profile(session_id)
         values = profile.as_dict()
@@ -109,6 +112,21 @@ def checkpoint_action(database, session_id, task_id, invocation_id, *, restore=F
             raise TaskStoreError("任务配置已变化，请先核对工作区及权限")
         settings = load_settings(config_dir() / "settings.toml")
         permissions = Permissions(settings.permission_mode, project, load_extra_deny(config_dir() / "deny.toml"))
+        yield ExecutionStore(database), dict(session_id=session_id, task_id=task_id, permissions=permissions)
+
+
+def checkpoint_action(database, session_id, task_id, invocation_id, *, restore=False):
+    with _checkpoint_access(database, session_id, task_id, restore) as (execution, args):
         operation = rewind_file_checkpoint if restore else preview_file_checkpoint
-        return operation(ExecutionStore(database), invocation_id, session_id=session_id,
-                         task_id=task_id, permissions=permissions)
+        return operation(execution, invocation_id, **args)
+
+
+def selected_checkpoints(database, session_id, task_id, invocation_ids, *, restore=False):
+    with _checkpoint_access(database, session_id, task_id, restore) as (execution, args):
+        return rewind_file_selection(execution, invocation_ids, **args, restore=restore)
+
+
+def confirm_restore(database, session_id, task_id, invocation_id, *, started_seq, observed, note, source):
+    with _checkpoint_access(database, session_id, task_id, True) as (execution, args):
+        return reconcile_file_restore(execution, invocation_id, **args, started_seq=started_seq,
+                                      observed=observed, note=note, actor=getpass.getuser(), source=source)

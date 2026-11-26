@@ -52,6 +52,14 @@ class InvocationStatus(StrEnum):
     SUCCEEDED = "succeeded"
     FAILED = "failed"
 
+class RecoveryCapability(StrEnum):
+    # 声明指向当前受管理运行时实际提供的核对方式，不能代替本次授权或已确认结果。
+    MANUAL_REVIEW = "manual_review"
+    REREAD = "reread"
+    FILE_CHECKPOINT = "file_checkpoint"
+    CHILD_RESULT = "child_result"
+    EXTERNAL_IDEMPOTENT = "external_idempotent"
+
 
 def _check_texts(**values: str) -> None:
     # 只验证字段形状，不把字段值放进异常，避免输出敏感正文。
@@ -256,6 +264,7 @@ class ToolInvocation:
     task_id: str
     attempt_id: str
     tool_name: str
+    recovery_capability: RecoveryCapability = RecoveryCapability.MANUAL_REVIEW
     status: InvocationStatus = InvocationStatus.PROPOSED
     final_input: JsonObject | None = None
     input_hash: str | None = None
@@ -266,6 +275,7 @@ class ToolInvocation:
     def __post_init__(self) -> None:
         _check_schema(self.schema_version)
         _check_status(self.status, InvocationStatus)
+        _check_status(self.recovery_capability, RecoveryCapability)
         _check_texts(
             invocation_id=self.invocation_id,
             logical_operation_id=self.logical_operation_id,

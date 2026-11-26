@@ -2,12 +2,15 @@ import { token } from "./access.js";
 
 // 后台运行在当前工作台挂载一次；局部 ID 查询避免与聊天状态、结果节点冲突。
 const root = document.getElementById("background-run");
+const composerInput = document.getElementById("input");
 const $ = id => root.querySelector("#bg-" + id);
 const apiRoot = "/api/background";
 let initialized = false, connecting = false;
 let context = null, storageKey = "", record = null, task = null;
 let resumable = false;
 let busy = false, reading = false, timer = null, cursor = 0;
+let observing = false, stream = null, retryStreamAt = 0;
+let freshRequested = false;
 let cancelRequested = false, approvalKey = "", pollError = false;
 const seen = new Set();
 // 父任务让槽后仍会被子任务唤醒，同一状态定义决定展示、轮询和取消入口。
@@ -77,6 +80,18 @@ function taskPath() {
   return "/sessions/" + encodeURIComponent(record.sessionId) + "/tasks/" + encodeURIComponent(record.taskId);
 }
 
+// 正文由聊天区的同一输入框承载。回执未知时只允许重发原快照。
+export function composerState() {
+  const detail = !!record?.taskId;
+  const retry = !!record && !detail;
+  return {
+    goal: retry ? record.goal : null,
+    editable: !record && !busy,
+    canSubmit: observing && !!context && !busy && !detail,
+    detail, retry,
+  };
+}
+
 // 任务登记后改用摘要和属性行；原表单仅在新建／提交待确认时展示。
 function controls() {
   const blocked = busy;
@@ -87,16 +102,14 @@ function controls() {
   $("run-details").hidden = !detail;
   $("task-title").textContent = task?.goal || record?.goal || "新建任务";
   $("inputs").disabled = !context || !!record || blocked;
-  $("submit").disabled = !context || blocked || detail;
-  $("submit").textContent = record && !detail ? "重试原提交" : "提交任务";
-  $("submit").classList.toggle("primary", !detail);
   $("launch").disabled = blocked || task?.status !== "queued" || cancelRequested;
   $("launch").textContent = record?.launchRequested && task?.status === "queued" ? "再次请求启动" : "启动执行";
-  $("cancel").disabled = blocked || cancelRequested || !state?.cancel;
+  $("cancel").disabled = blocked || cancelRequested || !(state?.cancel || resumable);
   $("pause").hidden = !["queued","running","waiting_children"].includes(task?.status);
   $("resume").hidden = !resumable;
   $("close-review").hidden = task?.status !== "needs_review";
   for (const id of ["pause", "resume", "close-review", "artifacts", "history"]) $(id).disabled = blocked || reading;
+  $("history").disabled ||= !!record && !record.taskId;
   $("refresh").disabled = blocked || reading || !detail;
   $("new").disabled = blocked || reading || !state?.finished;
   $("new").classList.toggle("primary", !!state?.finished);
@@ -109,15 +122,16 @@ function controls() {
   $("status").textContent = status;
   $("status-detail").hidden = task?.status !== "paused";
   // 额度来自原请求快照；新建时读取当前输入，展示切换不重建提交身份。
-  $("meta-requests").textContent = record?.limits?.max_requests ?? $("max-requests").value;
-  $("meta-tokens").textContent = record?.limits?.token_limit ?? $("token-limit").value;
-  $("meta-timeout").textContent = record?.limits?.timeout ?? $("timeout").value;
+  $("meta-requests").textContent = record?.limits?.max_requests ?? (detail ? "未登记" : $("max-requests").value);
+  $("meta-tokens").textContent = record?.limits?.token_limit ?? (detail ? "未登记" : $("token-limit").value);
+  $("meta-timeout").textContent = record?.limits?.timeout ?? (detail ? "未登记" : $("timeout").value);
   $("launch-log").textContent = record?.launchLog || "";
   $("launch-diagnostic").hidden = !record?.launchLog;
   $("events-empty").hidden = seen.size > 0;
   $("approvals").querySelectorAll("button").forEach(button => {
     button.disabled = blocked || cancelRequested || !["running", "waiting_children", "waiting_approval"].includes(task?.status);
   });
+  root.dispatchEvent(new Event("composerstatechange"));
 }
 
 function showApprovals(questions) {
@@ -149,18 +163,25 @@ function showApprovals(questions) {
   }
 }
 
-async function refresh() {
-  if (busy || reading || !record?.taskId) return;
-  clearTimeout(timer);
-  reading = true;
-  let again = true;
-  controls();
-  try {
-    const snapshot = await api(taskPath() + "/snapshot?after_seq=" + cursor);
+function applySnapshot(snapshot) {
+    if (snapshot.task.task_id !== record?.taskId || snapshot.task.session_id !== record.sessionId) return;
     task = snapshot.task;
     resumable = snapshot.resumable;
+    if (snapshot.limits) record.limits = snapshot.limits;
     $("children").textContent = (snapshot.children || []).map(child =>
       child.task_id + " · " + (states[child.status]?.label || child.status)).join("\n");
+    const work = snapshot.work_state;
+    const lines = [];
+    if (work?.plan) lines.push("任务计划　" + work.plan);
+    if (work?.session?.plan) lines.push("会话计划　" + work.session.plan.value);
+    const stepLabels = { pending: "待办", running: "进行中", in_progress: "进行中", completed: "已完成",
+      succeeded: "已完成", failed: "失败", cancelled: "已取消" };
+    for (const step of work?.steps || []) lines.push("步骤　" + (stepLabels[step.status] || step.status) + "　" + step.description);
+    for (const todo of work?.session?.todos?.value || []) lines.push("待办　" + (stepLabels[todo.status] || todo.status) + "　" + todo.content);
+    for (const call of work?.unresolved_invocations || []) lines.push("调用尚未确认　" + call.tool_name + "　" + call.invocation_id);
+    for (const item of work?.unconfirmed_effects || []) lines.push("待核对　" + item.kind + "　" + item.invocation_id);
+    $("work-state").textContent = lines.join("\n");
+    $("work-state").hidden = !lines.length;
     // 终态及待核对状态不再保留“将继续执行”的过程提示，状态以持久事实为准。
     if (states[task.status]?.finished || task.status === "needs_review") $("notice").textContent = "";
     for (const event of snapshot.events) {
@@ -177,9 +198,23 @@ async function refresh() {
       } else if (event.event_type === "background_acceptance_failed") {
         label.textContent += " · " + event.payload.reason;
       } else if (event.event_type === "task_succeeded") {
-        label.textContent += " · " + event.payload.path;
+        if (event.payload.path) label.textContent += " · " + event.payload.path;
+        else if (event.payload.checks) label.textContent += " · " + event.payload.checks.length + " 项检查";
       }
       label.title = event.event_type;
+      if (["background_acceptance_failed", "task_succeeded"].includes(event.event_type) && event.payload.checks) {
+        const details = document.createElement("details");
+        const summary = document.createElement("summary");
+        summary.textContent = "查看逐项验收结果";
+        details.append(summary);
+        for (const check of event.payload.checks) {
+          const line = document.createElement("div");
+          line.textContent = [check.id, check.required ? "必需" : "可选", check.passed ? "通过" : "未通过",
+            check.reason || check.path].filter(Boolean).join(" · ");
+          details.append(line);
+        }
+        label.append(details);
+      }
       const time = document.createElement("time");
       time.dateTime = event.occurred_at;
       time.title = event.occurred_at;
@@ -194,16 +229,71 @@ async function refresh() {
     // 当前页处理完成后才推进游标；刷新页面从零重建，不自动重发写请求。
     cursor = snapshot.next_after_seq;
     showApprovals(snapshot.approvals);
-    again = states[task.status]?.poll || snapshot.events.length === 100;
     if (pollError) $("error").textContent = "";
     pollError = false;
+    controls();
+}
+
+function disconnectStream() {
+  const active = stream;
+  stream = null;
+  if (active) active.close();
+}
+
+function subscribe() {
+  if (stream) {
+    if (stream.readyState === WebSocket.OPEN) stream.send("refresh");
+    return true;
+  }
+  if (!window.WebSocket || Date.now() < retryStreamAt) return false;
+  const url = new URL(apiRoot + taskPath() + "/subscribe", location.href);
+  url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+  let active;
+  try { active = new WebSocket(url); }
+  catch { retryStreamAt = Date.now() + 5000; return false; }
+  stream = active;
+  // 首帧认证后才接收任务内容。连接失败期间 HTTP 仍从已显示的游标取同一份快照。
+  const handshake = setTimeout(() => { if (stream === active) active.close(); }, 5000);
+  active.onopen = () => {
+    if (stream === active) active.send(JSON.stringify({token, after_seq: cursor}));
+  };
+  active.onmessage = event => {
+    if (stream !== active) return;
+    clearTimeout(handshake);
+    try { applySnapshot(JSON.parse(event.data)); }
+    catch { active.close(); }
+  };
+  active.onclose = () => {
+    clearTimeout(handshake);
+    if (stream !== active) return;
+    stream = null;
+    retryStreamAt = Date.now() + 5000;
+    refresh();
+  };
+  return true;
+}
+
+async function refresh() {
+  if (!observing || busy || reading || !record?.taskId) return;
+  clearTimeout(timer);
+  if (subscribe()) return;
+  const path = taskPath();
+  reading = true;
+  let again = true;
+  controls();
+  try {
+    const snapshot = await api(path + "/snapshot?after_seq=" + cursor);
+    if (!observing || !record?.taskId || path !== taskPath()) return;
+    applySnapshot(snapshot);
+    again = states[task.status]?.poll || snapshot.events.length === 100;
   } catch (error) {
+    if (!observing || !record?.taskId || path !== taskPath()) return;
     pollError = true;
     $("error").textContent = "查询中断：" + error.message + " 页面会继续尝试查询。";
   } finally {
     reading = false;
     controls();
-    if (again) timer = setTimeout(refresh, 1500);
+    if (observing && record?.taskId && (again || path !== taskPath())) timer = setTimeout(refresh, 1500);
   }
 }
 
@@ -216,11 +306,12 @@ async function action(operation) {
   $("error").textContent = "";
   controls();
   try {
-    await operation();
+    return await operation();
   } catch (error) {
     $("error").textContent = error.message;
   } finally {
     busy = false;
+    applyFreshRequest();
     controls();
     await refresh();
   }
@@ -230,20 +321,39 @@ async function action(operation) {
 $("task-form").addEventListener("input", controls);
 $("task-form").onsubmit = event => {
   event.preventDefault();
-  action(async () => {
+};
+
+export async function submitGoal(text) {
+  if (!composerState().canSubmit || (!record && !text.trim())) return false;
+  if (!record && !$("task-form").checkValidity()) {
+    $("draft-editor").open = true;
+    $("task-form").reportValidity();
+    return false;
+  }
+  const accepted = await action(async () => {
     if (!record) {
       const limits = {
         max_requests: Number($("max-requests").value),
         token_limit: Number($("token-limit").value),
         timeout: Number($("timeout").value),
       };
-      if (!$("goal").value.trim() || !Object.values(limits).every(n => Number.isSafeInteger(n) && n > 0)) {
+      if (!Object.values(limits).every(n => Number.isSafeInteger(n) && n > 0)) {
+        $("draft-editor").open = true;
         throw new Error("请填写任务正文和正整数执行限额。");
       }
+      const spec = $("acceptance").value.trim();
+      if (spec) $("draft-editor").open = true;
+      if (spec && $("json-artifact").value.trim()) throw new Error("请选择单一 JSON 路径或多项验收条件。");
+      let acceptanceSpec = null;
+      if (spec) {
+        try { acceptanceSpec = JSON.parse(spec); }
+        catch { throw new Error("验收条件需要有效的 JSON。"); }
+        if (!acceptanceSpec || !Array.isArray(acceptanceSpec.checks)) throw new Error("验收条件需要 checks 数组。");
+      }
       record = {
-        version: 1, requestKey: crypto.randomUUID(), goal: $("goal").value, limits,
+        version: 1, requestKey: crypto.randomUUID(), goal: text, limits,
+        declaredLimits: true, acceptanceSpec,
         jsonArtifactPath: $("json-artifact").value.trim() || null,
-        allowChildArtifacts: $("child-artifacts").checked,
         allowChildArtifacts: $("child-artifacts").checked,
       };
     }
@@ -258,24 +368,41 @@ $("task-form").onsubmit = event => {
       submitted = await api("/sessions/" + encodeURIComponent(record.sessionId) + "/tasks", {
         goal: record.goal, request_key: record.requestKey,
         json_artifact_path: record.jsonArtifactPath ?? null,
-        allow_child_artifacts: record.allowChildArtifacts === true,
+        acceptance_spec: record.acceptanceSpec ?? null,
+        execution_limits: record.declaredLimits ? record.limits : null,
         allow_child_artifacts: record.allowChildArtifacts === true,
       });
     } catch (error) {
       // 明确的表单校验拒绝可以更正，网络异常仍复用原请求快照。
-      if (error.status === 400) {
+      if (error.status === 400 || error.status === 422) {
         record = null;
         persist();
+        $("draft-editor").open = true;
       }
       throw error;
     }
     record.taskId = submitted.task.task_id;
     persist();
     $("notice").textContent = "任务已保存。确认执行限额后，点击“启动执行”。";
+    return true;
   });
-};
+  return accepted === true;
+}
 
 $("launch").onclick = () => action(async () => {
+  // 旧任务可能在另一个客户端提交且从未启动。没有历史预算时由操作者明确给出首次限额。
+  if (!record.limits) {
+    const limits = {};
+    for (const [field, label] of [["max_requests","最多模型请求"], ["token_limit","Token 额度"], ["timeout","时限（秒）"]]) {
+      const answer = window.prompt("此旧任务尚未登记执行额度。请输入" + label);
+      if (answer === null) return;
+      const n = Number(answer);
+      if (!Number.isSafeInteger(n) || n <= 0) throw new Error("执行额度须为正整数。");
+      limits[field] = n;
+    }
+    record.limits = limits;
+    persist();
+  }
   const receipt = await api(taskPath() + "/start", record.limits);
   record.launchRequested = true;
   record.launchLog = receipt.log;
@@ -293,11 +420,13 @@ $("refresh").onclick = () => { $("error").textContent = ""; refresh(); };
 $("new").onclick = () => {
   if (busy || reading || !states[task?.status]?.finished) return;
   clearObservation();
-  $("goal").focus();
+  composerInput.focus();
 };
 
 function clearObservation() {
   clearTimeout(timer);
+  disconnectStream();
+  retryStreamAt = 0;
   // 只清除本页当前引用，不删除服务端任务、事件、转录或产物。
   try { localStorage.removeItem(storageKey); }
   catch (error) { $("error").textContent = error.message; return; }
@@ -312,11 +441,11 @@ function clearObservation() {
   $("notice").textContent = "";
   $("error").textContent = "";
   $("task-form").reset();
-  $("draft-editor").open = true;
-  controls();
+  $("draft-editor").open = false;
   resumable = false;
   $("files").replaceChildren();
   $("children").textContent = "";
+  $("work-state").hidden = true;
   $("history-list").hidden = true;
   controls();
 }
@@ -337,12 +466,17 @@ async function historyPage(offset) {
   panel.hidden = false;
   for (const item of data.tasks) {
     addButton(panel, item.goal + " · " + (states[item.status]?.label || item.status), () => {
-      if (busy || reading) return;
+      if (busy || reading || (record && !record.taskId)) return;
+      if (!record && composerInput.value.trim()) {
+        if (!window.confirm("放弃当前草稿并打开历史任务？")) return;
+        composerInput.value = "";
+        composerInput.dispatchEvent(new Event("input"));
+      }
       clearObservation();
       record = {version: 1, historical: true, taskId: item.task_id, sessionId: item.session_id,
-                goal: item.goal, limits: {max_requests: Number($("max-requests").value),
-                token_limit: Number($("token-limit").value), timeout: Number($("timeout").value)}};
+                goal: item.goal, limits: null};
       persist();
+      controls();
       refresh();
     });
   }
@@ -366,18 +500,39 @@ for (const [id, command] of [["pause", "pause"], ["resume", "resume"], ["close-r
 }
 
 $("artifacts").onclick = () => action(async () => {
-  const {artifacts} = await api(taskPath() + "/artifacts");
+  const base = taskPath();
+  const {artifacts} = await api(base + "/artifacts");
   const panel = $("files");
   panel.replaceChildren();
   if (!artifacts.length) panel.textContent = "当前任务没有受控文件写入。";
+  const selection = new Set();
   for (const file of artifacts) {
+    const group = document.createElement("div");
     const row = document.createElement("div");
-    panel.append(row);
+    panel.append(group);
+    if (artifacts.length > 1 && states[task.status]?.finished) {
+      const label = document.createElement("label"), box = document.createElement("input");
+      box.type = "checkbox";
+      box.onchange = () => box.checked ? selection.add(file.invocation_id) : selection.delete(file.invocation_id);
+      label.append(box, "加入回退清单"); group.append(label);
+    }
+    group.append(row);
     // 先按调用 ID 取得当前证据；执行前再次在服务端核验权限及磁盘哈希。
-    const path = taskPath() + "/rewinds/" + encodeURIComponent(file.invocation_id);
+    const path = base + "/rewinds/" + encodeURIComponent(file.invocation_id);
     addButton(row, "预览 " + file.invocation_id, () => action(async () => {
       const preview = await api(path + "/preview", {});
       row.textContent = preview.relative_path + " · " + (preview.can_restore ? "可回退" : "当前不可回退");
+      if (preview.state === "restoring" && states[task.status]?.finished) {
+        for (const [state, matches, label] of [["restored", preview.matches_before, "确认已回退"],
+                                               ["written", preview.matches_current, "确认仍为写后内容"]]) {
+          if (matches) addButton(row, label, () => action(async () => {
+            const note = window.prompt("请记录现场核对依据。此操作只登记确认结论。");
+            if (!note?.trim()) return;
+            const result = await api(path + "/reconcile", {started_seq: preview.restore_started_seq, observed: state, note});
+            row.textContent = result.relative_path + " · " + result.state;
+          }));
+        }
+      }
       if (preview.can_restore && states[task.status]?.finished) addButton(row, "回退此文件", () => action(async () => {
         if (!window.confirm("将 " + preview.relative_path + " 恢复到这次写入前的状态？")) return;
         const restored = await api(path, {});
@@ -385,6 +540,15 @@ $("artifacts").onclick = () => action(async () => {
       }));
     }));
   }
+  if (artifacts.length > 1 && states[task.status]?.finished) addButton(panel, "预览并回退所选文件", () => action(async () => {
+    if (!selection.size) throw new Error("请先选择需要回退的写入。");
+    const body = {invocation_ids: [...selection]};
+    const list = await api(base + "/rewind-selection/preview", body);
+    const paths = list.map(item => item.relative_path + " · " + item.state);
+    if (!window.confirm("按以下顺序逐项回退，遇到冲突时停止：\n" + paths.join("\n"))) return;
+    const results = await api(base + "/rewind-selection", body);
+    panel.textContent = results.map(item => item.relative_path + " · " + item.state).join("\n");
+  }));
 });
 
 // 恢复原引用后只读状态和事件，不自动提交、启动或回答审批。
@@ -421,25 +585,27 @@ async function boot(enable = false) {
     storageKey = "mo-background:" + JSON.stringify([context.database_key, context.cwd, context.model_id]);
     record = JSON.parse(localStorage.getItem(storageKey) || "null");
     if (record) {
-      if (record.version !== 1 || (!record.requestKey && !(record.historical && record.taskId)) || !record.goal || !record.limits) {
+      if (record.version !== 1 || (!record.requestKey && !(record.historical && record.taskId)) || !record.goal || (!record.limits && !record.historical)) {
         throw new Error("本地任务引用无效，未自动创建或执行任务。");
       }
-      $("goal").value = record.goal;
       $("json-artifact").value = record.jsonArtifactPath ?? "";
+      $("acceptance").value = record.acceptanceSpec ? JSON.stringify(record.acceptanceSpec, null, 2) : "";
       $("child-artifacts").checked = record.allowChildArtifacts === true;
-      $("child-artifacts").checked = record.allowChildArtifacts === true;
-      $("max-requests").value = record.limits.max_requests;
-      $("token-limit").value = record.limits.token_limit;
-      $("timeout").value = record.limits.timeout;
+      if (record.limits) {
+        $("max-requests").value = record.limits.max_requests;
+        $("token-limit").value = record.limits.token_limit;
+        $("timeout").value = record.limits.timeout;
+      }
     }
     $("availability").hidden = true;
     $("workspace").hidden = false;
     $("enable").hidden = true;
     $("retry").hidden = true;
     root.dataset.ready = "ready";
+    applyFreshRequest();
     controls();
     await refresh();
-    if (moveFocus && !record) $("goal").focus();
+    if (observing && moveFocus && !record) composerInput.focus();
   } catch (error) {
     context = null;
     controls();
@@ -460,12 +626,34 @@ async function boot(enable = false) {
 $("retry").onclick = () => boot();
 $("enable").onclick = () => boot(true);
 // 首次进入模块只读取上下文及原任务；切换会话、文件或扩展不会重建或启动执行器。
-export function open() {
+// 等待原操作的回执再切换身份。尚无回执的提交必须保留，原已登记任务仍可从历史中打开。
+function applyFreshRequest() {
+  if (!freshRequested || !observing || !context || busy) return;
+  freshRequested = false;
+  if (!record || record.taskId) clearObservation();
+}
+
+export function open({fresh = false} = {}) {
+  observing = true;
+  if (fresh && !(record && !record.taskId)) freshRequested = true;
   if (!initialized) { initialized = true; boot(); }
+  else {
+    applyFreshRequest();
+    controls();
+    refresh();
+  }
+}
+
+export function close() {
+  observing = false;
+  clearTimeout(timer);
+  disconnectStream();
 }
 
 export function canReload() {
   // 工作台热刷新不能打断写请求、待回答审批，或丢失尚未提交的表单编辑。
-  const edited = !record && [...$("task-form").querySelectorAll("input,textarea")].some(node => node.value !== node.defaultValue);
+  const edited = !record && ((observing && !!composerInput.value) || [...$("task-form").querySelectorAll("input,textarea")].some(node =>
+    node.type === "checkbox" ? node.checked !== node.defaultChecked : node.value !== node.defaultValue
+  ));
   return !connecting && !busy && !approvalKey && !edited;
 }

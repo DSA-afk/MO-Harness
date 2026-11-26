@@ -147,7 +147,9 @@ async def _addresses(host: str):
     try:
         return [ipaddress.ip_address(host.strip("[]"))]
     except ValueError:
-        infos = await asyncio.get_running_loop().getaddrinfo(host, None, type=socket.SOCK_STREAM)
+        infos = await asyncio.wait_for(
+            asyncio.get_running_loop().getaddrinfo(host, None, type=socket.SOCK_STREAM), FETCH_TIMEOUT,
+        )
         return [ipaddress.ip_address(info[4][0].split("%")[0]) for info in infos]
 
 
@@ -163,6 +165,17 @@ async def private_address(host: str) -> bool:
     except (OSError, ValueError):
         return True
     return not answers or not all(_public(a) for a in answers)
+
+
+async def _fixed_request(request: httpx.Request):
+    """固定搜索端点也要核验最终连接地址。此客户端一次只请求一个已声明的源。"""
+    origin = request.url
+    host = origin.raw_host.decode("ascii")
+    answers = await _addresses(host)
+    if not answers or not all(_public(a) for a in answers):
+        raise httpx.ConnectError("搜索端点未解析到可允许的公网地址", request=request)
+    request.url = origin.copy_with(host=str(answers[0]))
+    request.extensions["sni_hostname"] = host
 
 
 class WebFetch(Tool):
@@ -321,6 +334,7 @@ class WebSearch(Tool):
             headers={"User-Agent": USER_AGENT},
             timeout=FETCH_TIMEOUT,
             follow_redirects=False,  # 搜索凭证和查询只发送到固定后端。
+            event_hooks={"request": [_fixed_request]},
             trust_env=False,
         ) as client:
             try:
@@ -329,7 +343,7 @@ class WebSearch(Tool):
                     results = await self._brave(client, query, limit)
                 else:
                     results = await self._duckduckgo(client, query)
-            except (httpx.HTTPError, json.JSONDecodeError) as exc:
+            except (httpx.HTTPError, OSError, ValueError) as exc:
                 return ToolResult(
                     f"搜索失败：{type(exc).__name__}: {exc}",
                     True,

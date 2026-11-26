@@ -62,3 +62,70 @@ PowerShell 脚本等待 Python 进程结束并沿用其退出码。批处理保�
 Windows 下沿用 Git Bash 执行工具命令及现有权限检查；`sandbox = "auto"` 继续使用既有的平台选择和降级行为，不能把配置存在视为文件系统隔离已验证。
 
 界面静态文案修改后需要刷新页面；后端代码或提示词变化后需要重新启动服务。上述操作及实际平台行为均未在本阶段运行验证。
+
+## 计划、文件回退与备份核对
+
+以下命令用于 V2 后台任务。在仓库根目录打开 PowerShell，将 `$db`、`$session`、`$task` 设为正在使用的任务库绝对路径、会话 ID 和任务 ID。
+
+### 保存任务计划与查看进度
+
+每个任务库最多容纳 128 个待处理任务，其中 4 个位置预留给受控子任务。运行中、等待中及可手动恢复的暂停任务保留位置，满载时可在已有任务完成或取消后用原请求键重试。
+
+先运行 `status` 取得当前版本。任务仍排队时，可保存 UTF-8 JSON 计划文件。例如 `plan.json` 保存以下内容。
+
+```json
+{
+  "plan": "先核对尺寸，再准备交付稿",
+  "steps": [
+    {"step_id": "order-137-dimensions", "description": "核对尺寸"},
+    {"step_id": "order-137-draft", "description": "准备交付稿", "depends_on": ["order-137-dimensions"]}
+  ]
+}
+```
+
+```powershell
+$py = ".\.venv\Scripts\python.exe"
+$state = & $py -m mo_harness.interfaces.tasks --db $db status $task --session $session | ConvertFrom-Json
+& $py -m mo_harness.interfaces.tasks --db $db save-plan $task --session $session --version $state.version --file .\plan.json
+```
+
+每次保存提交完整计划。修改已有步骤时，沿用该步骤在 `work_state.steps` 中的版本。CLI 的 `status` 与工作台顶栏「任务」中的任务详情显示已提交的计划、步骤、会话待办及未决事项。待办的来源可追溯到成功的 `TodoWrite` 调用；未确认的调用保留调用 ID，供人工核对。
+
+### 预览与回退一组选定文件
+
+在工作台打开任务，点「查看文件与回退点」，选择写入记录并预览。CLI 使用相同的调用 ID，请将示例中的 `$first`、`$second` 替换为所选调用 ID。先让本次执行及可能写同一文件的外部程序停止。
+
+```powershell
+& $py -m mo_harness.interfaces.tasks --db $db preview-files $task --session $session --invocation $first --invocation $second
+& $py -m mo_harness.interfaces.tasks --db $db rewind-files $task --session $session --invocation $first --invocation $second
+```
+
+系统按写入逆序逐项恢复，保留每一项的事件和结果。后续编辑、权限变化或未确认的写入会阻止相应回退。进程中断后，先预览同一清单。状态为 `restored` 的项目已经完成，再次提交会跳过。状态为 `restoring` 的项目需要核对现场，包括目录归属、原文件是否存在、当前内容及其他编辑行为。确认已经恢复原内容时，使用预览返回的 `restore_started_seq` 及现场依据登记结论。
+
+```powershell
+& $py -m mo_harness.interfaces.tasks --db $db reconcile-file $task --session $session --invocation $first --started-seq $seq --observed restored --note "现场核对依据"
+```
+
+确认仍是这次工具写出的内容时，使用 `--observed written`。两种结论都会重新核对当前内容，并记录对应的回退尝试、人工主体和依据。结论与文件不符时，任务库继续保留待核对状态。文件快照覆盖受控 Write／Edit 的工作区普通小文件，Shell 改动、外部服务与任意编辑器操作需要分别核对。
+
+### 在独立目录核对升级前备份
+
+对已有任务库运行 `init` 升级时，程序先取得执行锁，并通过 SQLite Backup API 读取升级前的一致快照；完成后在任务库同级的 `backups` 目录生成 `<库名>.schema-<版本>-<随机标识>.sqlite3`。失败可能留下 `.partial`，核对时选择已发布的完整备份。先保留当前库与备份原件，将选定备份复制到一个新的空目录，并将 `$copy` 设为该副本的绝对路径。使用**与备份迁移版本、名称和校验和一致**的项目代码和 Python 环境，重新打开副本。
+
+```powershell
+@'
+from pathlib import Path
+import sys
+from mo_harness.storage.database import Database
+
+# read() 以只读模式打开，先核验数据库身份及完整迁移历史。
+with Database(Path(sys.argv[1])).read() as connection:
+    print("SQLite 核对", connection.execute("PRAGMA quick_check").fetchall()[0][0])
+    print("迁移版本", connection.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0])
+    print("任务数量", connection.execute("SELECT COUNT(*) FROM tasks").fetchone()[0])
+'@ | & $py -B - $copy
+```
+
+新版程序可能提示副本「尚未升级」，更早程序可能提示「数据库版本高于当前程序」。此时先选用匹配代码核对。需要验证升级时，再复制一份，在该副本上执行新版 `init`。业务切回旧库还需停止旧 Supervisor、Worker 和观察入口，并核对备份时点之后实际发生的工具及外部副作用。
+
+任务库保存任务、事件、调用结果、权限依据及受控快照。完整对话正文仍在各个会话 JSONL 中，产物在实际工作目录，数据库内的路径继续指向原位置。独立核对只读 SQLite，恢复执行前还要核实对应转录、工作区文件、权限和配置。V2 默认保留记录。仍有待核对任务、未投递事件或回退引用时，继续保留相关库、转录、产物和备份。

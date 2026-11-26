@@ -3,19 +3,21 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import sqlite3
 import sys
 from pathlib import Path
 
 from mo_harness.config import ConfigError
-from mo_harness.tasks.control import checkpoint_action, control_task
+from mo_harness.tasks.control import checkpoint_action, control_task, selected_checkpoints, confirm_restore
 from mo_harness.storage.execution_store import ExecutionStoreError
 from mo_harness.storage.jsonl_io import JsonlWriteError
 from mo_harness.storage.database import Database, DatabaseError
 from mo_harness.storage.event_projection import ProjectionError
 from mo_harness.storage.event_store import EventStoreError
 from mo_harness.storage.task_store import TaskStoreError
+from mo_harness.storage.work_state import read_work_state
 from mo_harness.tasks.models import ContractError, JsonObject, TaskState
 from mo_harness.tasks.service import TaskService
 
@@ -55,6 +57,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="允许 Fork 复核引用的原文，可重复：dialogue 或 Read:文件路径（按最终参数精确匹配）",
     )
 
+    plan = commands.add_parser("save-plan", help="保存排队任务的计划与步骤")
+    plan.add_argument("task_id")
+    plan.add_argument("--session", required=True)
+    plan.add_argument("--version", type=int, required=True)
+    plan.add_argument("--file", type=Path, required=True, help="UTF-8 JSON，含 plan 与 steps")
+    inspect = commands.add_parser("inspect-mcp", help="只查询已登记幂等 MCP 调用的外部结果")
+    inspect.add_argument("task_id")
+    inspect.add_argument("--session", required=True)
+    inspect.add_argument("--invocation", required=True)
     for name in ("status", "events", "sync-log"):
         help_text = "补投本任务及子任务已提交的 JSONL 日志" if name == "sync-log" else "查询持久任务事实"
         command = commands.add_parser(name, help=help_text)
@@ -62,6 +73,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         command.add_argument("--session", required=True)
         if name == "events":
             command.add_argument("--after-seq", type=int, default=0)
+    for name in ("preview-files", "rewind-files", "reconcile-file"):
+        command = commands.add_parser(name)
+        command.add_argument("task_id")
+        command.add_argument("--session", required=True)
+        if name == "reconcile-file":
+            command.add_argument("--invocation", required=True)
+            command.add_argument("--started-seq", type=int, required=True)
+            command.add_argument("--observed", choices=("written", "restored"), required=True)
+            command.add_argument("--note", required=True, help="人工核对现场的依据")
+        else:
+            command.add_argument("--invocation", action="append", required=True, help="调用 ID，可重复传入")
     for name in ("pause", "resume", "close-review", "preview-file", "rewind-file"):
         command = commands.add_parser(name)
         command.add_argument("task_id")
@@ -112,8 +134,23 @@ def main(argv: list[str] | None = None) -> int:
             elif args.command in {"preview-file", "rewind-file"}:
                 output = checkpoint_action(database, args.session, args.task_id, args.invocation,
                                            restore=args.command == "rewind-file")
+            elif args.command in {"preview-files", "rewind-files"}:
+                output = selected_checkpoints(database, args.session, args.task_id, args.invocation,
+                                              restore=args.command == "rewind-files")
+            elif args.command == "reconcile-file":
+                output = confirm_restore(database, args.session, args.task_id, args.invocation,
+                                         started_seq=args.started_seq, observed=args.observed,
+                                         note=args.note, source="background_cli")
+            elif args.command == "inspect-mcp":
+                from mo_harness.runtime.mcp_operations import inspect_operation
+                output = asyncio.run(inspect_operation(database, args.session, args.task_id, args.invocation))
+            elif args.command == "save-plan":
+                updated = service.save_user_plan(args.session, args.task_id, args.version,
+                                                  JsonObject(args.file.read_text(encoding="utf-8")).as_dict())
+                output = _task_view(updated)
             elif args.command == "status":
-                output = _task_view(service.get_task(args.session, args.task_id))
+                with service.task_view(args.session, args.task_id) as (connection, task):
+                    output = {**_task_view(task), "work_state": read_work_state(connection, task.task_id)}
             elif args.command == "sync-log":
                 confirmed = service.sync_log(args.session, args.task_id)
                 output = {"task_id": args.task_id, "confirmed": confirmed}

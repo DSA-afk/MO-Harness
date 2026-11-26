@@ -13,22 +13,42 @@ from pathlib import Path
 
 from mo_harness.core import events as ev
 from mo_harness.core.events import Approver
+from mo_harness.extensions.mcp_client import McpTool
 from mo_harness.security.hooks import HookEngine, HookOutcome
 from mo_harness.security.permissions import Decision, Permissions
 from mo_harness.storage.execution_store import ExecutionStore, ExecutionStoreError
 from mo_harness.storage.task_store import TaskStore, VersionConflict
 from mo_harness.tasks.managed_agent import ChildArtifactWrite, ManagedReviewTask
+from mo_harness.tasks.workflow_tools import StageRead, StageWrite
 from mo_harness.tasks.models import (
     ContractError,
     InvocationStatus,
     JsonObject,
+    RecoveryCapability,
     TaskStatus,
     ToolInvocation,
 )
 from mo_harness.tools.base import Tool, ToolContext, ToolResult
 from dataclasses import asdict, replace
-from mo_harness.tools.files import Edit, Write
+from mo_harness.tools.files import Edit, Glob, Grep, Read, Write
 from mo_harness.runtime.file_checkpoints import FileCheckpointError, file_writer
+
+
+# 受信任的实际实现声明能力；同名自定义工具和 MCP 的 readOnlyHint 均不能借用内置实现的恢复契约。
+_RECOVERY_CAPABILITIES = {
+    Read: RecoveryCapability.REREAD, StageRead: RecoveryCapability.REREAD,
+    Glob: RecoveryCapability.REREAD, Grep: RecoveryCapability.REREAD,
+    Write: RecoveryCapability.FILE_CHECKPOINT, Edit: RecoveryCapability.FILE_CHECKPOINT,
+    ChildArtifactWrite: RecoveryCapability.FILE_CHECKPOINT, StageWrite: RecoveryCapability.FILE_CHECKPOINT,
+    ManagedReviewTask: RecoveryCapability.CHILD_RESULT,
+}
+
+
+def recovery_capability(tool: Tool | None) -> RecoveryCapability:
+    # 该属性只来自本机受信任配置中的按操作键查单契约，服务端自己的注解不能开启它。
+    if type(tool) is McpTool and getattr(tool, "recovery_query", None):
+        return RecoveryCapability.EXTERNAL_IDEMPOTENT
+    return _RECOVERY_CAPABILITIES.get(type(tool), RecoveryCapability.MANUAL_REVIEW)
 
 
 def merge_pretool_permission(
@@ -412,7 +432,7 @@ async def run_tool_call(
     # 仅接入真实内置实现；同名自定义工具不冒充受控文件能力。
     # replace 保留共享的 read_files 等集合，调用绑定不写回 Session.tool_ctx。
     call_ctx = tool_ctx
-    if type(tool) in (Write, Edit, ChildArtifactWrite):
+    if recovery_capability(tool) == RecoveryCapability.FILE_CHECKPOINT:
         call_ctx = replace(tool_ctx, file_writer=file_writer(execution, running, permissions))
 
     try:
@@ -422,6 +442,9 @@ async def run_tool_call(
         try:
             if isinstance(tool, ManagedReviewTask):
                 result = await tool.run_managed(execution, running)
+            elif type(tool) is McpTool:
+                from mo_harness.runtime.mcp_operations import run_managed_mcp
+                result = await run_managed_mcp(execution, running, tool, call_ctx)
             else:
                 result = await tool.run(running.final_input.as_dict(), call_ctx)
         finally:
@@ -431,7 +454,7 @@ async def run_tool_call(
         # 文件事实未确认时保留 running；不能转换成已确认的工具失败。
         raise
     except (OSError, ValueError, RuntimeError, KeyError, TypeError, UnicodeError) as exc:
-        if isinstance(tool, ManagedReviewTask):
+        if isinstance(tool, ManagedReviewTask) or type(tool) is McpTool:
             # 子执行含转录和持久化。未确认的异常须保留 running 供收尾核对。
             raise
         # 捕获集合与当前 Session.TOOL_CRASHES 相同，仅包住实际工具执行。

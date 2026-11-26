@@ -53,6 +53,7 @@ from mo_harness.providers.request_policy import request_chunks, request_size
 from mo_harness.runtime.executor import (
     check_tool_permission,
     merge_pretool_permission,
+    recovery_capability,
     request_tool_approval,
     run_posttool_hook,
     run_tool_call,
@@ -64,6 +65,7 @@ from mo_harness.security.permissions import Permissions, load_extra_deny
 from mo_harness.security.sandbox import Sandbox
 from mo_harness.storage.execution_store import ExecutionConflict, ExecutionStore, ExecutionStoreError
 from mo_harness.storage.task_store import TaskStore
+from mo_harness.storage.work_state import read_work_state
 from mo_harness.storage.transcript import (
     Transcript, compacted_view, has_only_projected_events, last_compact_input,
     load_messages, usage_to_anthropic,
@@ -262,7 +264,8 @@ class Session:
         self.meter = ContextMeter(model.context_window, model.soft_budget)
         self._last_compact_input = last_compact_input(resume_from) if resume_from else None
         self._pressure_defer = False
-        HARNESS_SECRET_ENV.update(spec.key_env for spec in self.models.values())
+        model_secret_names = frozenset({model.key_env, *(spec.key_env for spec in self.models.values())})
+        HARNESS_SECRET_ENV.update(model_secret_names)
         scratch = self.transcript.path.with_suffix("") / "scratch"
         # 权限读取根目录与沙箱可写根目录分别构造，保持原版范围和顺序。
         self.permissions = Permissions(
@@ -291,7 +294,7 @@ class Session:
             sandbox=Sandbox(
                 self.settings.sandbox,
                 writable,
-                secret_env=frozenset(spec.key_env for spec in self.models.values()),
+                secret_env=model_secret_names,
                 env_keep=frozenset(self.settings.bash_env_keep),
             ),
             output_cap=self.settings.tool_output_cap,
@@ -311,9 +314,7 @@ class Session:
             self.transcript.path,
             self.cwd,
             # 当前模型可能未包含在注入的注册表内；两者的凭证名均不能传给 Hook。
-            secret_env=frozenset(
-                {model.key_env} | {spec.key_env for spec in self.models.values()}
-            ),
+            secret_env=model_secret_names,
         )
         self.hooks.permission_mode = self.permissions.mode
         if self.settings.sandbox == "offline":
@@ -407,7 +408,7 @@ class Session:
         # 切换可接收注册表外的模型；累积名称，避免后续 Hook 再继承旧凭证。
         # 只更新 Hook 的过滤边界，不改模型注册表、Provider 或其他进程策略。
         self.hooks.secret_env |= frozenset({model.key_env})
-        # 同步计量预算并使提示词缓存失效；保留累计用量和已加载工具状态。
+        # 同步计量预算；下一请求重新组装规则及环境，保留累计用量和已加载工具状态。
         self.model = model
         self.meter.context_window = model.context_window
         self.meter.soft_budget = model.soft_budget
@@ -557,6 +558,9 @@ class Session:
             self.bus.emit(ev.Notice("warn", "摘要没有缩小请求，已保留原始历史"))
             return ""
         # 一个记录同时保存摘要、来源和保留切点。写入失败不改变内存视图。
+        if self.transcript._last_uuid != boundary["source_message_ref"]:
+            self.bus.emit(ev.Notice("warn", "摘要请求期间历史已变化，已保留原始历史"))
+            return ""
         self.transcript.append(item, isCompactSummary=True, trigger=trigger, **boundary)
         self.messages = compacted_view(self.messages, boundary, item)
         self.meter.compactions += 1
@@ -742,6 +746,11 @@ class Session:
                 ).fetchone()
                 if attempt is None or attempt["task_id"] != task_id:
                     raise ExecutionStoreError("执行尝试不属于当前任务")
+                if checkpoint is None:
+                    # 恢复已提交的清单和计划正文；绝不据此恢复规划批准、权限或执行权。
+                    work = read_work_state(connection, task_id)
+                    self.plan = work["session"].get("plan", {}).get("value", work["plan"])
+                    self.tool_ctx.todos[:] = work["session"].get("todos", {}).get("value", [])
                 background = connection.execute(
                     "SELECT 1 FROM background_sessions WHERE session_id IN "
                     "(?, (SELECT session_id FROM tasks WHERE task_id = ?))", (task.session_id, task.root_task_id),
@@ -835,7 +844,7 @@ class Session:
             self._edited_since_run = False
         else:
             state = checkpoint["turn"]
-            # 恢复同一轮的限额、权限模式、已读文件和工具上下文。
+            # 恢复同一轮的限额、权限模式和工具上下文。
             requests, stop_blocks = state["requests"], state["stop_blocks"]
             self._last_call = tuple(state["last_call"]) if state["last_call"] else None
             self._identical_calls = state["identical_calls"]
@@ -843,10 +852,15 @@ class Session:
             self._edited_since_run = state["edited_since_run"]
             self._stuck = False
             self.meter = ContextMeter(**state["meter"])
+            if "retries" not in state["meter"] and self.meter.cached_tokens == 0:
+                # 旧检查点把缺失的缓存用量也记作零，恢复时只能确定为未知。
+                self.meter.cached_tokens = None
             self.set_mode(state["mode"])
             self._mode_before_plan = state["mode_before_plan"]
             self.plan = state["plan"]
-            self.tool_ctx.read_files.update(map(Path, state["read_files"]))
+            # 旧 Worker 的路径集合没有文件版本。人工暂停或等待子任务时，文件可能已被他人替换；
+            # 转录继续保留原读取结果，但覆盖已有文件前，新 Worker 必须重新 Read。
+            self.tool_ctx.read_files.clear()
             self.tool_ctx.todos[:] = state["todos"]
             self.touched[:] = state["touched"]
             self.loaded_tools.update(state["loaded_tools"])
@@ -1304,6 +1318,7 @@ class Session:
             # 这里只开始新调用；已有结果、审批或未知副作用交恢复路径核对。
             raise ExecutionConflict("该模型调用已有执行记录，须先核对，不能自动重跑")
         # 意图与消息位置先同事务保存；失败时不进入任何工具 Hook。
+        tool = self.tool_search if name == ToolSearch.name else self.tools.get(name)
         intent = execution.record_intent(
             ToolInvocation(
                 invocation_id=str(uuid.uuid4()),
@@ -1311,6 +1326,7 @@ class Session:
                 task_id=task_id,
                 attempt_id=attempt_id,
                 tool_name=name,
+                recovery_capability=recovery_capability(tool),
             ),
             proposed_input=JsonObject(json.dumps(tool_input, ensure_ascii=False)),
             message_ref=JsonObject(
@@ -1338,7 +1354,6 @@ class Session:
         # 协调层只注册 Task；也拒绝模型自行构造、从未向该会话公布的 ToolSearch。
         if getattr(getattr(execution.database, "owner", None), "agent", None) in {"coordinator", "writer"} and name not in self.tools:
             return reject(intent, "unknown_tool", f"未知工具 {name}；本子任务只允许 {', '.join(self.tools)}")
-        tool = self.tool_search if name == ToolSearch.name else self.tools.get(name)
         if tool is None:
             return reject(intent, "unknown_tool", f"未知工具 {name}；可用：{', '.join(self.tools)}")
         problem = tool.check(tool_input)

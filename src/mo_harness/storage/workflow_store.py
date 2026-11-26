@@ -110,6 +110,7 @@ def save_output(db, row, output):
                                (encoded, row["task_id"]))
     elif json.loads(row["output_json"]) != output:
         raise TaskStoreError("阶段输出与已提交的验收凭证冲突")
+    return encoded
 
 
 def set_status(db, run_id, status):
@@ -119,6 +120,22 @@ def set_status(db, run_id, status):
 
 def pairing(connection, task_id):
     return connection.execute("SELECT slot,peer_id FROM workflow_pairs WHERE task_id=?", (task_id,)).fetchone()
+
+
+def enqueue_pair(db, run_id, revision, pair):
+    # 两个独立会话、任务、阶段和允许占用的槽位在同一事务可见，外部领取者不会抢到未绑定的任务。
+    with db.transaction() as connection:
+        transaction = _StageTransaction(connection)
+        if connection.execute("SELECT 1 FROM background_runs WHERE finished_at IS NULL").fetchone():
+            raise TaskStoreError("已有活动或待核对槽位，不能启动并发组")
+        for item in pair:
+            enqueue(transaction, run_id, revision, *item)
+        rows = stages(transaction, run_id)
+        left, right = [rows[item[0]["id"]] for item in pair]
+        connection.executemany("INSERT INTO workflow_pairs VALUES(?,?,?)", [
+            (left["task_id"], right["task_id"], 0), (right["task_id"], left["task_id"], 1),
+        ])
+        return left, right
 
 
 def pair_scope(connection, task_id):

@@ -8,13 +8,16 @@ import json
 import os
 import re
 import sys
+from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import UTC, datetime
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 
-from mo_harness.config import load_settings
+from mo_harness.config import ConfigError, load_settings
 from mo_harness.runtime.background_config import capture_runtime
+from mo_harness.runtime.loop import default_hook_settings
+from mo_harness.security.hooks import load_registrations
 from mo_harness.runtime.file_checkpoints import FileCheckpointError, _path, _read, verify_json_artifact
 from mo_harness.security.permissions import Permissions, load_extra_deny
 from mo_harness.storage import workflow_store as store
@@ -41,6 +44,7 @@ def _relative(value):
         raise ContractError("工作流文件引用必须是非空的工作区相对路径")
     path = PurePosixPath(value.replace("\\", "/"))
     if (not path.parts or path.is_absolute() or ".." in path.parts or ":" in value
+            or any(p.endswith((" ", ".")) or Path(p).is_reserved() for p in path.parts)
             or any(ord(char) < 32 for char in value)):
         raise ContractError("工作流文件引用不能越过工作区")
     return path.as_posix()
@@ -185,6 +189,52 @@ def _signature(data, stage, profile, files, deps):
                     "workflow_schema": data["version"], "limits": data["limits"]}).sha256
 
 
+def _stage_goal(stage, files, deps):
+    goal = stage["goal"]
+    if files or deps:
+        goal += "\n\n工作流提交方指定的输入引用（路径及哈希）：" + _object({
+            "files": files, "dependencies": deps,
+        }).text
+    return goal
+
+
+def _inputs_intact(db, stage, cwd, profile, permissions, files, deps, current, by_name):
+    # 单阶段与并发阶段共用同一份前后比对，单个输出不能替代输入与依赖凭证。
+    try:
+        if (files != _inputs(stage, permissions)
+                or capture_runtime(cwd, profile.as_dict()["model_id"]) != profile):
+            return False
+        return all(
+            _output(db, current[dep], by_name[dep], permissions) == {
+                key: deps[dep][key] for key in ("path", "sha256", "artifact_ref")
+            } for dep in stage["depends_on"]
+        )
+    except (ConfigError, OSError, FileCheckpointError, TaskStoreError):
+        return False
+
+
+def _run_pair(db, run_id, revision, pair, limits):
+    # 同一个 Supervisor 锁直到两个 Worker 各自完成进程树及执行槽收尾才释放。
+    with _locked(supervisor._lock_path(db, "supervisor"), 0.1):
+        with _locked(supervisor._lock_path(db, "worker"), 0.1), _locked(supervisor._lock_path(db, "worker.1"), 0.1):
+            rows = store.enqueue_pair(db, run_id, revision, pair)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = []
+            for slot, row in enumerate(rows):
+                args = SimpleNamespace(task_id=row["task_id"], session=row["session_id"], **limits)
+                futures.append(pool.submit(supervisor._run_worker, db, args, None, None, slot))
+            try:
+                wait(futures)
+            except KeyboardInterrupt:
+                for row in rows:
+                    supervisor.request_cancel(db, row["session_id"], row["task_id"], "workflow-interrupted")
+                raise
+            for future in futures:
+                future.result()
+        for row in rows:
+            TaskService(db).sync_finished_log(row["session_id"], row["task_id"])
+
+
 def _drive(db, run, spec, renew):
     data, stages = parse_spec(spec)
     root = TaskService(db).get_profile(run["session_id"])
@@ -196,12 +246,16 @@ def _drive(db, run, spec, renew):
     revision = store.revise(db, run, spec)
     run_id = run["run_id"]
     permissions = _permissions(values)
+    settings = load_settings(Path(values["config_dir"]) / "settings.toml")
+    hooks = [Path(p).expanduser() for p in settings.hook_settings] or default_hook_settings(cwd)
+    allow_pair = not settings.mcp_enabled and not load_registrations(hooks)
     current = store.stages(db, run_id)
     by_name = {s["id"]: s for s in stages}
     if renew - {r["task_id"] for r in current.values()}:
         raise TaskStoreError("重新执行授权必须绑定此运行当前的旧阶段任务 ID")
     results = {}
     outcomes = {}
+    launched = set()
     review_required = False
     store.set_status(db, run_id, "running")
     for stage in stages:
@@ -217,13 +271,41 @@ def _drive(db, run, spec, renew):
             outcomes[name] = {"status": "blocked", "reason": str(error)}
             continue
         signature = _signature(data, stage, profile, files, deps)
+        # 已就绪的新阶段可以结成同组双任务。配置含外部扩展或无伙伴时仍沿普通根任务调度。
+        if allow_pair and stage.get("group") and name not in current:
+            for other in stages:
+                if (other["id"] == name or other["id"] in current or other.get("group") != stage["group"]
+                        or not all(dep in results for dep in other["depends_on"])):
+                    continue
+                try:
+                    other_files = _inputs(other, permissions)
+                    if _path(stage["artifact"], permissions) == _path(other["artifact"], permissions):
+                        raise ContractError("并发组两个输出指向同一个文件")
+                except (FileCheckpointError, OSError, TaskStoreError):
+                    continue
+                other_deps = {dep: results[dep] for dep in other["depends_on"]}
+                other_profile = capture_runtime(cwd, other.get("model", values["model_id"]))
+                other_signature = _signature(data, other, other_profile, other_files, other_deps)
+                pair = [(stage, profile, signature, deps, _stage_goal(stage, files, deps)),
+                        (other, other_profile, other_signature, other_deps, _stage_goal(other, other_files, other_deps))]
+                _run_pair(db, run_id, revision, pair, data["limits"])
+                current = store.stages(db, run_id)
+                # 一旦实际观察到输入漂移，先持久登记，再允许后续调用决定是否复用。
+                # 之后输入即使恢复原字节，也不能令已经执行过的可疑产物重新有效。
+                for item, before in zip(pair, (files, other_files), strict=True):
+                    completed, bound, _, dependencies, _ = item
+                    if not _inputs_intact(db, completed, cwd, bound, permissions, before, dependencies, current, by_name):
+                        saved = current[completed["id"]]
+                        saved["output_json"] = store.save_output(db, saved, {"invalidated": "inputs_changed_during_execution"})
+                launched.update({name, other["id"]})
+                break
         row = current.get(name)
         cached = None
         if row and row["signature"] == signature:
             cached = _output(db, row, stage, permissions)
         if cached:
             store.save_output(db, row, cached)
-            outcomes[name] = {"status": "reused", "task_id": row["task_id"]}
+            outcomes[name] = {"status": "succeeded" if name in launched else "reused", "task_id": row["task_id"]}
         else:
             # 已有未启动/已让槽的同一任务可安全接续。其他失效结果没有隐式重做授权。
             continued = (row is not None and row["signature"] == signature
@@ -234,11 +316,7 @@ def _drive(db, run, spec, renew):
                 review_required = True
                 continue
             if not continued:
-                goal = stage["goal"]
-                if files or deps:
-                    goal += "\n\n工作流提交方指定的输入引用（路径及哈希）：" + _object({
-                        "files": files, "dependencies": deps,
-                    }).text
+                goal = _stage_goal(stage, files, deps)
                 store.enqueue(db, run_id, revision, stage, profile, signature, deps, goal)
                 row = store.stages(db, run_id)[name]
             outcome = supervisor.run(db, SimpleNamespace(task_id=row["task_id"], session=row["session_id"],
@@ -246,15 +324,7 @@ def _drive(db, run, spec, renew):
             TaskService(db).sync_finished_log(row["session_id"], row["task_id"])
             row = store.stages(db, run_id)[name]
             cached = _output(db, row, stage, permissions)
-            try:
-                inputs_intact = (files == _inputs(stage, permissions)
-                                 and capture_runtime(cwd, stage.get("model", values["model_id"])) == profile)
-            except (OSError, FileCheckpointError, TaskStoreError):
-                inputs_intact = False
-            for dep in stage["depends_on"]:
-                dep_result = _output(db, current[dep], by_name[dep], permissions)
-                if dep_result != {k: deps[dep][k] for k in ("path", "sha256", "artifact_ref")}:
-                    inputs_intact = False
+            inputs_intact = _inputs_intact(db, stage, cwd, profile, permissions, files, deps, current, by_name)
             if not cached or not inputs_intact or outcome["worker_returncode"] != 0:
                 if not inputs_intact:
                     # 此次处理期间输入已被替换，即使后来恢复原字节也不能证明结果有效。

@@ -79,9 +79,12 @@ class OpenAICompatProvider:
         url = spec.base_url.rstrip("/") + "/chat/completions"
         headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
         body = build_request(spec, system, messages, tools)
+        options = {}
+        if spec.key_env == "MO_ISOLATED_MODEL" and spec.base_url == "http://mo-provider.invalid/v1":
+            options["transport"] = httpx.AsyncHTTPTransport(uds="/run/mo/provider.sock")
         try:
             async with (
-                httpx.AsyncClient(timeout=self._timeout) as client,
+                httpx.AsyncClient(timeout=self._timeout, **options) as client,
                 client.stream("POST", url, headers=headers, json=body) as response,
             ):
                 if response.status_code != 200:
