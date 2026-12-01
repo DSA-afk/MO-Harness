@@ -183,7 +183,7 @@ async function showFile(key, focusTab = false) {
   const f = openFiles.get(activeFile);
   const restoreTextPosition = () => { const saved = textFileViews.get(key); box.scrollTop = saved?.top || 0; box.scrollLeft = saved?.left || 0; };
   if (!f) {
-    const empty = el("div", "blank"); empty.append(outlineIcon("M6 3h8l4 4v14H6zM14 3v5h4M9 12h6M9 16h6"), el("strong", null, "选择一个文件开始阅读"), el("span", null, "从目录打开文件，在标签间保留阅读位置。"));
+    const empty = el("div", "blank"); empty.append(outlineIcon("M6 3h8l4 4v14H6zM14 3v5h4M9 12h6M9 16h6"), el("strong", null, "选择一个文件开始阅读"));
     box.append(empty); $("cstat").textContent = ""; setLive(false, "空闲"); return;
   }
   if (f.kind === "change") {
@@ -224,7 +224,6 @@ function setView(v) {
   view = v;
   document.querySelectorAll("[data-view]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.view === v)));
   $("viewer").hidden = v !== "code"; $("result").hidden = v !== "result"; $("ftabs").hidden = v !== "code";
-  $("cnote").textContent = v === "code" ? "实时显示 Edit / Write 操作；点击文件查看内容" : "每轮完成后生成结果卡片，历史记录可在“输出结果”中查看";
   if ($("centre").classList.contains("idle")) setIdle(false);
 }
 document.querySelectorAll("[data-view]").forEach((b) => b.onclick = () => { if (b.dataset.view === "result") { const o = (outputs.get(conversation.id) || [])[0]; if (o) openOutput(o); else { setView("result"); $("result").replaceChildren(el("div", "blank", "当前会话暂无已完成的结果。")); } } else setView("code"); });
@@ -252,7 +251,7 @@ function setTouched(paths) {
     li.title = path; li.tabIndex = 0; li.setAttribute("role", "button"); li.onclick = () => openFile(path);
     li.onkeydown = (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); openFile(path); } }; list.append(li);
   });
-  if (!paths || !paths.length) list.append(el("li", "empty", "工具读取或写入的文件会显示在这里。"));
+  if (!paths || !paths.length) list.append(el("li", "empty", "暂无访问记录"));
   $("touchsum").textContent = String((paths || []).length);
   const last = paths && paths[paths.length - 1];
   // 后台刷新只发送原读取请求，不触发用户打开文件时的工作区导航。

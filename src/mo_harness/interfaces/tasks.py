@@ -66,7 +66,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     inspect.add_argument("task_id")
     inspect.add_argument("--session", required=True)
     inspect.add_argument("--invocation", required=True)
-    for name in ("status", "events", "sync-log"):
+    for name in ("status", "events", "sync-log", "report"):
         help_text = "补投本任务及子任务已提交的 JSONL 日志" if name == "sync-log" else "查询持久任务事实"
         command = commands.add_parser(name, help=help_text)
         command.add_argument("task_id")
@@ -148,6 +148,8 @@ def main(argv: list[str] | None = None) -> int:
                 updated = service.save_user_plan(args.session, args.task_id, args.version,
                                                   JsonObject(args.file.read_text(encoding="utf-8")).as_dict())
                 output = _task_view(updated)
+            elif args.command == "report":
+                output = service.read_report(args.session, args.task_id)
             elif args.command == "status":
                 with service.task_view(args.session, args.task_id) as (connection, task):
                     output = {**_task_view(task), "work_state": read_work_state(connection, task.task_id)}

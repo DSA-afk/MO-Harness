@@ -3,7 +3,6 @@
 .centre.idle:has(.scene:not([hidden])){grid-template-rows:minmax(220px,1fr) 14px auto}
 .scene{--text:#e8ecf5;--muted:#a6b2c8;--faint:#8292ad;--gold:#ffb347;--alert:#ff8e83;--cyan:#91b4ff;--line:#2c374d;position:relative;display:grid;grid-template-rows:auto minmax(0,1fr) auto;overflow:hidden;border:1px solid #283348;border-radius:12px;background:#0b111d;color:var(--text);color-scheme:dark}
 .scene-heading{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:12px 14px;border-bottom:1px solid var(--line);font-size:.75rem;font-weight:500}
-.scene-heading span{color:var(--muted);font-size:.6875rem;font-weight:400}
 .gl{position:relative;min-height:0;background:radial-gradient(110% 90% at 50% 45%,#0c1426 0%,#05070d 65%)}
 canvas#gl{position:absolute;inset:0;width:100%;height:100%;display:block;cursor:grab;touch-action:none}canvas#gl:active{cursor:grabbing}
 .labels{position:absolute;inset:0;pointer-events:none;overflow:hidden}

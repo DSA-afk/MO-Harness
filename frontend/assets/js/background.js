@@ -437,7 +437,7 @@ function clearObservation() {
   seen.clear();
   $("approvals").replaceChildren();
   $("events").replaceChildren();
-  $("result").textContent = "执行结果将在这里显示。";
+  $("result").textContent = "暂无结果";
   $("notice").textContent = "";
   $("error").textContent = "";
   $("task-form").reset();
@@ -560,7 +560,7 @@ async function boot(enable = false) {
   $("enable").disabled = true;
   $("enable").textContent = enable ? "正在启用…" : "启用后台运行";
   $("availability-title").textContent = enable ? "正在启用后台运行" : "正在连接后台运行";
-  $("availability-message").textContent = enable ? "正在准备当前工作区的任务存储。" : "正在读取工作目录、模型和任务库。";
+  $("availability-message").textContent = "";
   controls();
   try {
     if (!token) throw new Error("缺少访问凭证，请从当前 Web 工作台打开后台任务。");
@@ -572,7 +572,6 @@ async function boot(enable = false) {
       $("workspace").hidden = true;
       root.dataset.ready = "disabled";
       $("availability-title").textContent = "后台运行尚未启用";
-      $("availability-message").textContent = "启用后即可创建和独立执行任务。任务、事件和结果保存在当前工作区。";
       $("enable").hidden = false;
       $("retry").hidden = true;
       return;

@@ -29,7 +29,7 @@ function renderSessions() {
   const bar = $("stabs"); bar.replaceChildren();
   // 数量来自实际会话列表；列表收起时仍同步，后续展开不依赖重新请求。
   $("recent-count").textContent = String(conversation.tabs.length);
-  if (!conversation.tabs.length) bar.append(el("p", "empty", "连接后在这里查看会话。"));
+  if (!conversation.tabs.length) bar.append(el("p", "empty", "暂无会话"));
   conversation.tabs.forEach((t, i) => {
     const row = el("div", "session-row"), b = el("button", "stab"); b.type = "button";
     b.setAttribute("role", "tab"); b.setAttribute("aria-selected", String(t.id === conversation.id)); b.setAttribute("aria-controls", "chat-workspace");

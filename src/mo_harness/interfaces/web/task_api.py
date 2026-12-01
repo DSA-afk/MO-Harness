@@ -111,6 +111,17 @@ def event_page(rows: tuple[TaskEvent, ...], after_seq: int) -> dict:
     }
 
 
+def authorize_local(request: Request, response: Response, *, token: str, origins: set[str]) -> None:
+    # 本机请求也需要 Bearer 凭证；带 Origin 的浏览器请求必须来自工作台。
+    origin = request.headers.get("origin")
+    offered = request.headers.get("authorization", "")
+    if (
+        origin is not None and origin not in origins
+    ) or not hmac.compare_digest(offered.encode(), f"Bearer {token}".encode()):
+        raise HTTPException(403, "后台任务访问凭证或来源无效")
+    response.headers["Cache-Control"] = "no-store"
+
+
 @contextmanager
 def api_errors():
     # 只翻译本入口涉及的错误；存储事务仍由原实现回滚和提交。
@@ -147,17 +158,7 @@ def background_router(
     service = TaskService(database)
 
     def authorize(request: Request, response: Response) -> None:
-        # 外层继续使用原 HostGuard；HTTP 也必须校验 Origin 和本次令牌。
-        # 无 Origin 的本机脚本仍需 Bearer 凭证，不从查询参数接收令牌。
-        origin = request.headers.get("origin")
-        offered = request.headers.get("authorization", "")
-        if (
-            origin is not None and origin not in origins
-        ) or not hmac.compare_digest(
-            offered.encode(), f"Bearer {token}".encode(),
-        ):
-            raise HTTPException(403, "后台任务访问凭证或来源无效")
-        response.headers["Cache-Control"] = "no-store"
+        authorize_local(request, response, token=token, origins=origins)
         # 未启用时只允许读取上下文或明确启用，不能创建会话、提交或启动执行。
         if not enabled and request.url.path not in {
             "/api/background/context", "/api/background/enable",

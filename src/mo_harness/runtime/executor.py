@@ -10,7 +10,7 @@ import json
 from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
-
+import time
 from mo_harness.core import events as ev
 from mo_harness.core.events import Approver
 from mo_harness.extensions.mcp_client import McpTool
@@ -400,24 +400,17 @@ async def run_tool_call(
     hooks_may_approve: bool,
     approval_ids: tuple[str, ...] = (),
 ) -> tuple[ToolInvocation, ToolResult]:
-    """执行本次已准备的调用，先保存真实结果，再返回完成快照及结果。
-
-    调用方已完成最终输入的 PreToolUse、预拒绝和必要审批，只有最终
-    ask 才进入审批等待。本入口只开始新的 proposed 调用，不恢复历史
-    running；已保存结果由后续核对路径通过 get_tool_result 读取。
-    """
+    """授权后执行工具，将已确认结果及本次执行指标一起提交。"""
     if not isinstance(tool_use_id, str) or not tool_use_id.strip():
         raise ContractError("tool_use_id 必须是非空字符串")
-    # 相对工具路径会按 ToolContext.cwd 解释，必须与本次权限项目一致。
-    # 沙箱与会话状态仍由所属 Session 提供，不从模型输入构造上下文。
+
     if (
         not tool_ctx.cwd.is_absolute()
         or tool_ctx.cwd.resolve() != permissions.project
     ):
         raise ExecutionStoreError("工具上下文不属于当前权限项目")
 
-    # 使用真实权限完成本次授权并提交 running；失败时不进入工具执行。
-    # 这里到 tool.run 之前没有 await，也不额外检查一次 authorized 策略。
+    # 权限复核和 running 提交在实际工具调用之前完成。
     running = prepare_tool_run(
         execution,
         invocation_id,
@@ -429,45 +422,70 @@ async def run_tool_call(
         approval_ids=approval_ids,
     )
 
-    # 仅接入真实内置实现；同名自定义工具不冒充受控文件能力。
-    # replace 保留共享的 read_files 等集合，调用绑定不写回 Session.tool_ctx。
     call_ctx = tool_ctx
     if recovery_capability(tool) == RecoveryCapability.FILE_CHECKPOINT:
-        call_ctx = replace(tool_ctx, file_writer=file_writer(execution, running, permissions))
+        call_ctx = replace(
+            tool_ctx,
+            file_writer=file_writer(execution, running, permissions),
+        )
+
+    # 计量工具分派到返回的墙钟时长，审批与结果落库另有边界。
+    began = time.monotonic()
+    execution_error_type = None
 
     try:
-        # 沿用 Session 的展示归属；子代理仍能关联到模型工具调用 ID。
-        # 执行输入直接取自刚登记的运行快照，避免另传一份不同参数。
         call_scope = ev.active_tool_call.set(tool_use_id)
         try:
             if isinstance(tool, ManagedReviewTask):
                 result = await tool.run_managed(execution, running)
             elif type(tool) is McpTool:
                 from mo_harness.runtime.mcp_operations import run_managed_mcp
-                result = await run_managed_mcp(execution, running, tool, call_ctx)
+
+                result = await run_managed_mcp(
+                    execution, running, tool, call_ctx,
+                )
             else:
-                result = await tool.run(running.final_input.as_dict(), call_ctx)
+                result = await tool.run(
+                    running.final_input.as_dict(), call_ctx,
+                )
         finally:
-            # 成功、异常和取消均恢复原上下文，不污染下一次工具调用。
+            # 正常返回、异常和取消均恢复工具调用归属。
             ev.active_tool_call.reset(call_scope)
+
     except FileCheckpointError:
-        # 文件事实未确认时保留 running；不能转换成已确认的工具失败。
+        # 文件事实尚未确认，交原恢复路径核对。
         raise
-    except (OSError, ValueError, RuntimeError, KeyError, TypeError, UnicodeError) as exc:
+
+    except (
+        OSError,
+        ValueError,
+        RuntimeError,
+        KeyError,
+        TypeError,
+        UnicodeError,
+    ) as exc:
         if isinstance(tool, ManagedReviewTask) or type(tool) is McpTool:
-            # 子执行含转录和持久化。未确认的异常须保留 running 供收尾核对。
+            # 跨进程或外部结果未确认时继续传播异常。
             raise
-        # 捕获集合与当前 Session.TOOL_CRASHES 相同，仅包住实际工具执行。
-        # 取消及未列入的异常继续传播，调用保留 running 且无伪造结果。
+
+        # 保存实际捕获的异常类型，同时生成原有错误结果。
+        execution_error_type = type(exc).__name__
         result = ToolResult(
             f"{tool.name} 执行异常：{type(exc).__name__}：{exc}",
             True,
         )
 
-    # 必须在上面的异常捕获范围之外提交；数据库错误不能冒充工具返回。
-    # 提交失败直接上抛，不重跑 tool.run；缺少持久结果时交恢复路径核对。
-    completed = execution.record_tool_result(running, result=result)
-    # UI、PostToolUse 和模型消息由后续接入层处理，真实结果已先行提交。
+    finally:
+        execution_seconds = time.monotonic() - began
+
+    # 实际调用返回后才提交指标。
+    # 取消和未确认异常会在前面上抛，不会走到这里。
+    completed = execution.record_tool_result(
+        running,
+        result=result,
+        execution_seconds=execution_seconds,
+        execution_error_type=execution_error_type,
+    )
     return completed, result
 
 

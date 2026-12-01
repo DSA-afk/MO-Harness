@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from mo_harness.core import events as ev
 import argparse
 import asyncio
 import hashlib
@@ -11,7 +12,7 @@ import sys
 import time
 from contextlib import aclosing
 from pathlib import Path
-
+from mo_harness.tasks.resource_usage import ResourceSampler
 from mo_harness.config import (
     REPO_MODELS, api_key_for, config_dir, load_models, load_secrets, load_settings,
 )
@@ -57,7 +58,12 @@ class BudgetedProvider:
         except ExecutionLost:
             raise
         except RuntimeError as error:
-            raise ProviderError(str(error)) from error
+            # 记录本地预留阶段拒绝，具体预算或状态原因由账本核对。
+            raise ProviderError(
+                str(error),
+                error_code="reservation_rejected",
+                error_boundary="execution_guard",
+            ) from error
         usage = None
         async with aclosing(
             self.provider.stream(spec, system, messages, tools)
@@ -341,6 +347,14 @@ async def run_one(database, args):
             execution_guard=owner.require,
             **resume,
         )
+
+        # 当前 Worker 固定持有本段任务身份，避免从整份会话转录反推归属。
+        def observe_model_request(event):
+            if isinstance(event, ev.ModelRequestUpdated):
+                owner.record_model_observation(event.data)
+
+        session.bus.subscribe(observe_model_request)
+
         # agents={} 关闭普通委派；一个纯 review 批次最多交给两个独立 Worker。
         # 替换的是尚未启动的引擎；新引擎自身仍是进程资源的真实 owner。
         session.hooks = OwnedHooks(session.hooks, owner)
@@ -430,10 +444,15 @@ async def run_one(database, args):
         finally:
             await cleanup()
 
+    # 在装配 Session、启动 Hook/MCP 和请求模型前保存本段执行的基线。
+    resources = ResourceSampler(owner)
+    resources.sample("initial")
     operation = asyncio.create_task(execute())
     try:
         while not operation.done():
             await asyncio.wait((operation,), timeout=1.0)
+            # 复用原等待循环；实际间隔可能受执行和采样开销影响。
+            resources.sample("periodic")
             if operation.done():
                 break
             # 清理阶段也继续续租；仅发送一次取消，不反复打断同一资源收尾。
@@ -492,6 +511,9 @@ async def run_one(database, args):
                 await cleanup()
             except BaseException:
                 cleanup_ok = False
+
+        # 清理结束后、提交任务终态或委派交接之前保存最后一帧。
+        resources.sample("final")
 
     # 清理后若仍有 Job 内后代，不能以普通完成释放执行槽。
     # 查询失败也直接抛出，保持未完成记录，由 Supervisor 收敛后转核对。

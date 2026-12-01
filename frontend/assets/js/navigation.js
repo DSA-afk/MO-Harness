@@ -1,4 +1,5 @@
 import * as backgroundRun from "./background.js";
+import * as evaluation from "./evaluation.js";
 import { hideMenu, input, syncSubmit } from "./composer.js";
 import { $, el, motionEase, motionPreference, reduce, revealSurface } from "./dom.js";
 import { applyEditorTheme, editor, setFileTree, view } from "./files.js";
@@ -25,11 +26,11 @@ function syncEmptyChat() {
   }
 }
 new MutationObserver(syncEmptyChat).observe($("log"), { childList: true });
-const workspaceNode = (name) => ["chat", "tasks"].includes(name) ? $("chat-workspace") : name === "files" ? $("files-workspace") : $("utility-panel");
+const workspaceNode = (name) => ["chat", "tasks"].includes(name) ? $("chat-workspace") : name === "files" ? $("files-workspace") : name === "evaluation" ? $("evaluation-workspace") : $("utility-panel");
 function transitionWorkspace(previous, next) {
   const to = workspaceNode(next);
   // 逻辑状态立即交接；CSS 只保留短暂退场画面，输入、消息和编辑器实例均不重建。
-  [$("chat-workspace"), $("files-workspace"), $("utility-panel")].forEach((node) => { node.hidden = node !== to; node.inert = node !== to; node.style.pointerEvents = ""; });
+  [$("chat-workspace"), $("files-workspace"), $("utility-panel"), $("evaluation-workspace")].forEach((node) => { node.hidden = node !== to; node.inert = node !== to; node.style.pointerEvents = ""; });
   if (previous !== next && workspaceNode(previous) === to) revealSurface(to, 0, 4);
 }
 let workspace = "chat";
@@ -127,7 +128,7 @@ function closePanel(restoreFocus = true) {
 }
 
 const utilitySelections = { extensions: "agents" };
-const utilityGroups = { extensions: [["agents", "Agent"], ["mcp", "MCP 服务"], ["integrations", "接入说明"]] };
+const utilityGroups = { extensions: [["agents", "Agent"], ["mcp", "MCP 服务"], ["integrations", "未接入"]] };
 function selectUtilityTab(group, key, focus = false) {
   utilitySelections[group] = key;
   const section = document.querySelector(`[data-panel-content="${group}"]`);
@@ -167,9 +168,10 @@ function openPanel(name, launcher) {
 function setWorkspace(next, { freshTask = freshTaskOnEntry } = {}) {
   if (next === "settings") { toggleWorkspaceMenu(); return; }
   closeWorkspaceMenu(false);
-  if (!["chat", "files", "tasks", "extensions", "settings"].includes(next)) return;
+  if (!["chat", "files", "tasks", "evaluation", "extensions", "settings"].includes(next)) return;
   const previousFocus = document.activeElement, previous = workspace;
   if (previous === "tasks" && next !== "tasks") backgroundRun.close();
+  if (previous === "evaluation" && next !== "evaluation") evaluation.close();
   if (workspaceNode(previous) === $("utility-panel")) pageScrollPositions.set(previous, $("utility-panel").querySelector(".utility-scroll").scrollTop);
   closeChoice(false); closeUsage(false); hideMenu(); workspace = next;
   if (next === "tasks" || next === "chat") {
@@ -183,6 +185,8 @@ function setWorkspace(next, { freshTask = freshTaskOnEntry } = {}) {
       freshTaskOnEntry = false;
       backgroundRun.open({fresh: freshTask && (conversation.id === DRAFT_SESSION || !conversation.snapshot)});
     }
+  } else if (next === "evaluation") {
+    if (previous !== "evaluation") evaluation.open();
   } else if (next === "extensions") {
     $("panel-title").textContent = "Agent 与扩展";
     document.querySelectorAll("[data-panel-content]").forEach((node) => { node.hidden = node.dataset.panelContent !== next; });
@@ -194,7 +198,7 @@ function setWorkspace(next, { freshTask = freshTaskOnEntry } = {}) {
   $("fold").setAttribute("aria-expanded", String(next === "files"));
   // 可见导航保持焦点；内容控件被隐藏时才将焦点交给目标页。
   if (previousFocus !== document.body && (previousFocus.closest("[inert]") || !previousFocus.getClientRects().length)) {
-    (next === "chat" ? input : next === "tasks" ? $("entry-task") : next === "files" ? view === "result" ? $("result") : $("viewer") : $("panel-title")).focus();
+    (next === "chat" ? input : next === "tasks" ? $("entry-task") : next === "evaluation" ? $("eval-title") : next === "files" ? view === "result" ? $("result") : $("viewer") : $("panel-title")).focus();
   }
   if (workspaceNode(next) === $("utility-panel")) $("utility-panel").querySelector(".utility-scroll").scrollTop = pageScrollPositions.get(next) || 0;
   requestAnimationFrame(() => { if (editor && workspace === "files") editor.layout(); });

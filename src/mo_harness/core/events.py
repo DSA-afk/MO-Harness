@@ -151,6 +151,11 @@ class ModeChanged(Event):
 class ModelChanged(Event):
     model: str
 
+@dataclass
+class ModelRequestUpdated(Event):
+    """一次模型请求的阶段指标，data 携带请求与尝试身份。"""
+
+    data: dict[str, Any]
 
 @dataclass
 class TurnEnded(Event):

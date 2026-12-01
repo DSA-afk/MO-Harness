@@ -15,6 +15,7 @@
 <link rel="stylesheet" data-workbench-style href="assets/styles/scene.css">
 <link rel="stylesheet" data-workbench-style href="assets/styles/model-settings.css">
 <link rel="stylesheet" data-workbench-style href="assets/styles/background.css">
+<link rel="stylesheet" data-workbench-style href="assets/styles/evaluation.css">
 </head>
 <body>
 <!-- 仅原生桌面外壳显示；普通浏览器不出现不可用的窗口按钮。 -->
@@ -37,6 +38,7 @@
       <button type="button" class="nav-item nav-new" id="nav-new" data-tooltip="新建会话（Alt+T）" aria-label="新建会话"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 4 5 5M4 16l12-12a2 2 0 0 1 3 3L7 19l-4 1z"/></svg><span class="nav-label">新建会话</span></button>
       <button type="button" class="nav-item active" id="nav-sessions" data-workspace="chat" aria-current="page" data-tooltip="会话" aria-label="会话" aria-describedby="approval-count"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h13M4 18h10"/></svg><span class="nav-label">会话</span><span id="approval-count" class="nav-count" title="待确认的操作数量" hidden></span></button>
       <button type="button" class="nav-item" data-workspace="files" id="nav-files" aria-controls="files-workspace" data-tooltip="文件" aria-label="文件"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h7l2 2h9v12H3z"/></svg><span class="nav-label">文件</span></button>
+      <button type="button" class="nav-item" data-workspace="evaluation" id="nav-evaluation" aria-controls="evaluation-workspace" data-tooltip="评测" aria-label="评测"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6m-5 0v6l-6 9a2 2 0 0 0 2 3h12a2 2 0 0 0 2-3l-6-9V3M8 15h8"/></svg><span class="nav-label">评测</span></button>
       <button type="button" class="nav-item" data-workspace="extensions" id="nav-extensions" data-tooltip="扩展" aria-label="扩展"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3v5H4v8h5v5h7v-5h5V8h-5V3z"/></svg><span class="nav-label">扩展</span></button>
     </div>
     <section class="sidebar-recent" id="sidebar-recent" aria-labelledby="recent-heading"><h2 id="recent-heading"><button type="button" class="recent-toggle" id="recent-toggle" aria-expanded="true" aria-controls="stabs" aria-label="收起最近会话"><span>最近会话</span><span class="recent-count" id="recent-count" aria-label="会话数量">0</span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"/></svg></button></h2><nav class="stabs" id="stabs" role="tablist" aria-label="最近会话" aria-orientation="vertical"></nav></section>
@@ -64,7 +66,7 @@
         <section class="background-run" id="background-run" aria-label="后台任务" data-mode="draft" hidden>
           <div class="availability" id="bg-availability" role="status" aria-live="polite">
             <h3 id="bg-availability-title">正在连接后台运行</h3>
-            <p id="bg-availability-message">正在读取工作目录、模型和任务库。</p>
+            <p id="bg-availability-message"></p>
             <div class="actions"><button type="button" id="bg-enable" class="primary" hidden>启用后台运行</button><button type="button" id="bg-retry" hidden>重新检查</button></div>
           </div>
           <div id="bg-workspace" hidden>
@@ -93,7 +95,6 @@
               <div class="meta-item"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h7l2 2h9v12H3z"/></svg><span id="bg-context-cwd" class="meta-value meta-path">正在读取工作目录…</span></div>
               <div class="meta-item"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 9 5v8l-9 5-9-5V8zM3 8l9 5 9-5M12 13v8"/></svg><span>模型：<span id="bg-context-model" class="meta-value">等待配置</span></span></div>
               <div class="meta-item meta-budget"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18M8 3v6M16 9v6M10 15v6"/></svg><span>模型请求上限：<span id="bg-meta-requests" class="meta-value">3</span></span><span>Token 额度：<span id="bg-meta-tokens" class="meta-value">3000000</span></span><span>总时限：<span id="bg-meta-timeout" class="meta-value">60</span> 秒</span></div>
-              <div class="meta-item meta-help"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7v1"/></svg><span>关闭页面不会取消已启动的任务</span></div>
             </div>
             <p id="bg-notice" class="feedback" role="status" aria-live="polite"></p>
             <p id="bg-error" class="feedback" role="alert"></p>
@@ -127,7 +128,7 @@
             <section class="run-panels" id="bg-run-details" aria-label="当前任务结果与持久记录" hidden>
               <details class="run-panel" id="bg-result-panel" open>
                 <summary><svg class="icon chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"/></svg><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H5v18h14V8zM14 3v5h5M8 12h8M8 16h8"/></svg>本轮结果</summary>
-                <div class="panel-body"><pre id="bg-result">执行结果将在这里显示。</pre></div>
+                <div class="panel-body"><pre id="bg-result">暂无结果</pre></div>
               </details>
               <section class="run-panel">
                 <button type="button" id="bg-artifacts">查看文件与回退点</button>
@@ -135,7 +136,7 @@
               </section>
               <details class="run-panel" id="bg-events-panel" open>
                 <summary><svg class="icon chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"/></svg><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m3 7 9-5 9 5-9 5zM3 12l9 5 9-5M3 17l9 5 9-5"/></svg>持久事件</summary>
-                <div class="panel-body"><p id="bg-events-empty" class="empty-note">任务提交后将在这里显示持久事件。</p><ol id="bg-events" class="event-list"></ol></div>
+                <div class="panel-body"><p id="bg-events-empty" class="empty-note">暂无事件</p><ol id="bg-events" class="event-list"></ol></div>
               </details>
               <details class="run-panel" id="bg-identity-panel">
                 <summary><svg class="icon chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"/></svg><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="7" r="4"/><path d="M4 21v-3a8 8 0 0 1 16 0v3"/></svg>当前任务身份</summary>
@@ -175,11 +176,10 @@
         <div class="explorer-scroll"><div class="tree"><ul id="treeroot"></ul></div>
           <details class="recent-files"><summary>最近访问 <em id="touchsum">0</em></summary><ul id="touched"></ul></details>
         </div>
-        <p class="readonly-note">只读文件</p>
       </aside>
       <aside class="centre" id="centre" aria-label="代码与结果">
         <section class="pane scene" id="scene-panel" hidden aria-label="Agent、MCP 服务、子 Agent 与交易时段的三维视图">
-          <div class="scene-heading">运行视图 <span>Agent · MCP · 交易时段</span></div>
+          <div class="scene-heading">运行视图</div>
           <div class="gl"><canvas id="gl"></canvas><div class="labels" id="labels"></div><div class="noscene" id="noscene" hidden></div></div>
           <div class="scenebar"><div class="seg" role="group" aria-label="视图范围"><button aria-pressed="true" data-focus="all">全部</button><button aria-pressed="false" data-focus="servers">服务</button><button aria-pressed="false" data-focus="agents">Agent</button><button aria-pressed="false" data-focus="day">时段</button></div><div class="inspect" id="inspect" aria-live="polite"></div></div>
         </section>
@@ -187,10 +187,99 @@
         <section class="pane code" aria-label="文件与结果内容">
           <header><button type="button" id="file-tree-toggle" aria-expanded="false" aria-label="打开文件目录">目录</button><span class="reader-title" id="reader-title">文件</span><div class="ftabs" role="tablist" aria-label="打开的文件" id="ftabs"></div><button type="button" class="reader-more" id="reader-more" aria-label="文件选项" title="文件选项" aria-haspopup="menu" aria-controls="choice-popover" aria-expanded="false">···</button></header>
           <div class="view" id="viewer" tabindex="0" role="tabpanel" aria-label="只读文件内容"></div><div class="view result" id="result" tabindex="-1" role="region" aria-label="结果内容" hidden></div>
-          <footer><span id="cstat"></span><span class="live still" id="cstate">空闲</span><span id="cnote">实时显示 Edit / Write 操作；点击文件查看内容</span></footer>
+          <footer><span id="cstat"></span><span class="live still" id="cstate">空闲</span></footer>
         </section>
       </aside>
     </section>
+    <main id="evaluation-workspace" class="evaluation-workspace" aria-labelledby="eval-title" hidden>
+      <header class="evaluation-header"><h1 id="eval-title" tabindex="-1">评测</h1><div id="eval-actions" class="eval-actions"><button type="button" id="eval-refresh">刷新</button><button type="button" id="eval-new" class="primary" aria-expanded="false" aria-controls="eval-create">新建测试</button></div></header>
+      <div class="obs-view-tabs" role="tablist" aria-label="评测视图">
+        <button type="button" id="eval-records-tab" role="tab" aria-controls="eval-records" aria-selected="true">运行记录</button>
+        <button type="button" id="obs-tab" role="tab" aria-controls="obs-panel" aria-selected="false" tabindex="-1">观星台</button>
+      </div>
+      <div class="evaluation-scroll" id="eval-records" role="tabpanel" aria-labelledby="eval-records-tab">
+        <div class="evaluation-body">
+          <p id="eval-availability" class="eval-note" role="status" aria-live="polite" hidden></p>
+          <p id="eval-error" class="eval-error" role="alert"></p>
+          <section class="eval-history" aria-labelledby="eval-history-title">
+            <div class="eval-section-heading"><h2 id="eval-history-title">运行记录</h2><label class="eval-filter">状态<select id="eval-filter"><option value="all">全部</option><option value="active">运行中</option><option value="ended">已结束</option><option value="review">需核对</option></select></label></div>
+            <div class="eval-table-scroll"><table><thead><tr><th scope="col">时间</th><th scope="col">题目</th><th scope="col">模型</th><th scope="col">执行状态</th><th scope="col"><span class="eval-sr-only">操作</span></th></tr></thead><tbody id="eval-history"><tr><td colspan="5" class="eval-empty">正在读取运行记录…</td></tr></tbody></table></div><p id="eval-filter-empty" class="eval-note" hidden>没有符合此状态的运行记录。</p>
+          </section>
+          <section id="eval-create" class="eval-create" aria-labelledby="eval-create-title" hidden>
+          <h2 id="eval-create-title">新建测试</h2>
+          <form id="eval-form" novalidate>
+            <fieldset id="eval-inputs" disabled>
+              <div class="eval-case"><h3 id="eval-case-title">DEV-001 · 后台任务状态查询</h3></div>
+              <div class="eval-fields">
+                <label class="eval-model">模型<select id="eval-model" required aria-describedby="eval-model-error"><option value="">正在读取模型…</option></select><small id="eval-model-error" class="eval-field-error"></small></label>
+                <label>最多模型请求<div class="eval-number"><input id="eval-max-requests" type="number" min="1" step="1" value="12" required aria-describedby="eval-max-requests-error"><span>次</span></div><small id="eval-max-requests-error" class="eval-field-error"></small></label>
+                <label>Token 额度<div class="eval-number"><input id="eval-token-limit" type="number" min="1" step="1" value="3000000" required aria-describedby="eval-token-limit-error"><span>Token</span></div><small id="eval-token-limit-error" class="eval-field-error"></small></label>
+                <label>总时限<div class="eval-number"><input id="eval-timeout" type="number" min="1" step="1" value="600" required aria-describedby="eval-timeout-error"><span>秒</span></div><small id="eval-timeout-error" class="eval-field-error"></small></label>
+              </div>
+            </fieldset>
+            <div class="eval-actions"><button type="submit" id="eval-start" class="primary" disabled>开始测试</button></div>
+          </form>
+          </section>
+          <section id="eval-run" class="eval-run" aria-labelledby="eval-run-title" hidden>
+            <div class="eval-run-heading"><h2 id="eval-run-title">运行详情</h2><span id="eval-status" class="eval-status" role="status" aria-live="polite"></span><button type="button" id="eval-cancel" hidden>请求取消</button></div>
+            <p id="eval-message" class="eval-note" role="status" aria-live="polite"></p>
+            <dl class="eval-metrics"><div><dt>模型尝试</dt><dd id="eval-attempts">—</dd></div><div><dt>已结算 Token</dt><dd id="eval-tokens">—</dd></div><div><dt>工具执行失败／已返回</dt><dd id="eval-tools">—</dd></div><div><dt>已知 CPU 时间</dt><dd id="eval-cpu">—</dd></div><div><dt>题目评分</dt><dd>未评分</dd></div><div><dt>实际费用</dt><dd>未知</dd></div></dl>
+            <section class="eval-answer" aria-labelledby="eval-answer-title"><h2 id="eval-answer-title">答卷</h2><pre id="eval-answer">—</pre></section>
+            <section class="eval-trace" aria-labelledby="eval-trace-title"><h2 id="eval-trace-title">执行记录</h2>
+              <h3>模型请求</h3><div class="eval-table-scroll"><table><thead><tr><th scope="col">类别</th><th scope="col">状态</th><th scope="col">首增量</th><th scope="col">首正文</th><th scope="col">总耗时</th><th scope="col">输入 Token</th><th scope="col">输出 Token</th></tr></thead><tbody id="eval-requests"></tbody></table></div>
+              <h3>工具调用</h3><div class="eval-table-scroll"><table><thead><tr><th scope="col">工具</th><th scope="col">执行状态</th><th scope="col">耗时</th><th scope="col">异常类型</th></tr></thead><tbody id="eval-tool-rows"></tbody></table></div>
+              <h3>本地资源</h3><div class="eval-table-scroll"><table><thead><tr><th scope="col">执行者</th><th scope="col">已知 CPU</th><th scope="col">内存采样峰值</th><th scope="col">不完整区间</th></tr></thead><tbody id="eval-resource-rows"></tbody></table></div>
+            </section>
+            <details class="eval-report"><summary>配置与原始报告</summary><p id="eval-identity" class="eval-identity"></p><p id="eval-cache" class="eval-note" hidden></p><pre id="eval-report">尚无诊断报告。</pre></details>
+          </section>
+        </div>
+      </div>
+      <section class="obs-panel" id="obs-panel" role="tabpanel" aria-labelledby="obs-tab" hidden>
+        <div class="obs-stage" id="obs-stage">
+          <canvas id="obs-sky" role="img" aria-label="任务星图"></canvas>
+          <h2 id="obs-verdict" class="eval-sr-only">Harness 观星台</h2>
+          <p id="obs-subtitle" class="eval-sr-only" role="status">正在读取评测产物。</p>
+          <div class="obs-notice" id="obs-notice" hidden>
+            <p id="obs-notice-text"></p><button type="button" id="obs-retry" hidden>重新读取</button>
+          </div>
+          <div class="obs-ground-tooltip" id="obs-ground-tooltip" aria-hidden="true" hidden></div>
+          <section class="obs-controls" aria-label="版本与任务控制">
+            <div class="obs-control-toolbar">
+              <details class="obs-task-list" id="obs-task-list">
+                <summary>查看任务</summary>
+                <div class="obs-tool-body obs-task-picker">
+                  <label for="obs-task">星图任务</label><select id="obs-task"><option value="">选择任务</option></select>
+                  <div id="obs-task-detail" aria-live="polite"></div>
+                </div>
+              </details>
+              <details class="obs-data-options" id="obs-data-options">
+                <summary>数据源</summary>
+                <div class="obs-tool-body obs-sources">
+                  <label class="eval-sr-only" for="obs-source">星图数据源</label><select id="obs-source"><option value="benchmark">Benchmark 题集</option><option value="legacy">旧题集</option><option value="dev001">DEV-001 试验</option></select>
+                  <button type="button" id="obs-demo" aria-pressed="false">显示示例</button>
+                </div>
+              </details>
+            </div>
+            <div class="obs-run-choices" id="obs-run-choices" hidden>
+              <label>对比运行 <select id="obs-from"></select></label>
+              <label>选中运行 <select id="obs-to"></select></label>
+            </div>
+            <div class="obs-timeline" id="obs-timeline">
+              <button type="button" id="obs-play" aria-label="播放运行切换" aria-pressed="false" disabled>▶</button>
+              <span id="obs-from-label" class="obs-endpoint">尚无运行</span>
+              <input id="obs-range" type="range" min="0" max="1000" value="0" aria-label="运行时间轴" disabled>
+              <span id="obs-to-label" class="obs-endpoint"></span>
+            </div>
+            <p id="obs-fixture" class="obs-fixture" hidden>示例数据，来自夹具运行，不代表真实模型。</p>
+          </section>
+          <div class="obs-ground-items" id="obs-ground-focus" role="group" aria-label="村庄地物">
+            <button type="button" data-obs-ground="person" aria-describedby="obs-person-description">提灯人，查看全部指标</button>
+            <span id="obs-person-description" class="eval-sr-only"></span>
+            <div id="obs-ground-items"></div>
+          </div>
+        </div>
+      </section>
+    </main>
   <!-- 扩展面板和历史会话数据节点留在工作区中。 -->
   <div id="panel-backdrop" class="panel-backdrop" hidden></div>
   <section id="utility-panel" class="utility-panel" aria-labelledby="panel-title" role="region" hidden>
@@ -206,7 +295,7 @@
       <section data-panel-content="extensions" class="rail" hidden>
         <section id="utility-view-agents" data-utility-view="agents" role="tabpanel" aria-labelledby="utility-tab-agents" tabindex="0"><div class="section-meta"><span id="agentsum"></span></div><ul id="agents"></ul></section>
         <section id="utility-view-mcp" data-utility-view="mcp" role="tabpanel" aria-labelledby="utility-tab-mcp" tabindex="0" hidden><div class="section-meta"><span id="mcpsum"></span></div><ul id="mcp"></ul></section>
-        <section id="utility-view-integrations" data-utility-view="integrations" role="tabpanel" aria-labelledby="utility-tab-integrations" tabindex="0" hidden><p class="integration-note">以下功能尚未接入数据源。</p><ul class="integration-list"><li>运行环境 <small>Docker、定时器、VPS</small></li><li>任务交接</li><li>MASTER_TODO</li></ul></section>
+        <section id="utility-view-integrations" data-utility-view="integrations" role="tabpanel" aria-labelledby="utility-tab-integrations" tabindex="0" hidden><ul class="integration-list"><li>运行环境</li><li>任务交接</li><li>MASTER_TODO</li></ul></section>
       </section>
     </div>
   </section>
@@ -221,9 +310,8 @@
   <section class="settings-page" hidden><div class="panel-intro"><span id="sesslabel"></span></div><div class="rail"><details class="session-facts" id="session-facts"><summary>会话详情 <em id="sid"></em></summary><div class="note" id="sessinfo"></div></details></div></section>
 </section>
 <div class="choice-popover" id="choice-popover" popover="manual"></div>
-<dialog id="model-settings-dialog" class="model-settings-dialog" aria-labelledby="model-settings-title" aria-describedby="model-settings-note">
+<dialog id="model-settings-dialog" class="model-settings-dialog" aria-labelledby="model-settings-title">
   <header><h2 id="model-settings-title">模型设置</h2><button type="button" class="ui-icon" id="close-model-settings" aria-label="关闭模型设置"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></header>
-  <p id="model-settings-note" class="model-settings-note">选择模型编辑配置。保存并使用会切换当前模型，并设为下次启动的默认模型。</p>
   <div class="model-settings-layout">
   <nav class="model-settings-sidebar" aria-label="模型配置列表">
     <div class="model-settings-list-header">
@@ -237,14 +325,13 @@
       <label for="model-settings-name">模型名</label><input id="model-settings-name" name="model-name" maxlength="200" required autocomplete="off" spellcheck="false">
       <label for="model-settings-url">Base URL</label><input id="model-settings-url" name="base-url" type="url" maxlength="2048" required placeholder="https://api.example.com/v1" autocomplete="off" spellcheck="false">
       <label for="model-settings-key">API Key</label><div class="model-settings-password"><input id="model-settings-key" name="model-api-key" type="password" maxlength="8192" autocomplete="new-password" spellcheck="false"><button type="button" class="ui-icon" id="model-settings-reveal" aria-label="显示输入的 API Key" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></button></div>
-      <p id="model-settings-key-note" class="model-settings-note">API Key 将加密保存，不回传已保存的明文。</p>
     </fieldset>
     <p id="model-settings-feedback" role="status" aria-live="polite"></p>
     <footer>
       <button type="button" class="model-settings-action" id="delete-model-settings" disabled>删除模型</button>
       <button type="button" class="model-settings-action" id="cancel-model-settings">取消</button>
       <button type="button" class="model-settings-action" id="save-model-settings-only" disabled>保存配置</button>
-      <button type="submit" class="model-settings-action primary" id="save-model-settings" disabled>保存并使用</button>
+      <button type="submit" class="model-settings-action primary" id="save-model-settings" title="将此模型设为启动默认模型" disabled>保存并使用</button>
     </footer>
   </form>
   </div>
@@ -256,7 +343,6 @@
     <div class="usage-context-line"><h4 id="usage-context-title">当前上下文</h4><strong id="usage-context-percent">—</strong></div>
     <div class="usage-track" aria-hidden="true"><span id="usage-context-bar"></span></div>
     <div id="usage-context-count" title="按最近一次输入与输出估算">暂无统计</div>
-    <p class="usage-explanation" id="usage-context-note"></p>
   </section>
   <table class="usage-table" aria-label="Token 用量统计">
     <thead><tr><th scope="col">Token</th><th scope="col" id="usage-last-title">最近调用</th><th scope="col" id="usage-total-title">会话累计</th></tr></thead>

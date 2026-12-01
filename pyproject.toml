@@ -24,6 +24,8 @@ web = ["fastapi>=0.110", "uvicorn>=0.29", "websockets>=12"]
 # Windows 可选桌面外壳；普通浏览器模式无需安装，现有业务依赖不变。
 desktop = ["pywebview==6.2.1; sys_platform == 'win32'"]
 dev = ["pytest>=8.0", "ruff>=0.15", "fastapi>=0.110", "uvicorn>=0.29", "websockets>=12"]
+# V3 本地资源观测；普通 Worker 不依赖该扩展才能启动。
+eval = ["psutil>=7.0,<8"]
 
 [tool.setuptools]
 package-dir = {"" = "src"}
@@ -44,6 +46,7 @@ mo_harness = [
 [tool.setuptools.data-files]
 "share/mo-harness/frontend" = ["frontend/*.html", "frontend/*.svg", "frontend/*.ico", "frontend/*.png"]
 "share/mo-harness/frontend/assets/js" = ["frontend/assets/js/*.js"]
+"share/mo-harness/frontend/assets/js/painters" = ["frontend/assets/js/painters/*.js"]
 "share/mo-harness/frontend/assets/styles" = ["frontend/assets/styles/*.css"]
 
 [tool.pytest.ini_options]

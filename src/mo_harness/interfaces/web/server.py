@@ -840,6 +840,7 @@ def create_app(
     app.state.panel = panel
 
     # 普通启动也提供页面启用入口；此处只选定路径，不隐式创建或升级数据库。
+    from mo_harness.interfaces.web.evaluation_api import evaluation_router
     from mo_harness.interfaces.web.task_api import background_router
     from mo_harness.storage.database import Database
 
@@ -853,6 +854,7 @@ def create_app(
             origins=origins,
         )
     )
+    app.include_router(evaluation_router(cwd=session.requested_cwd, token=token, origins=origins))
 
     # 两组静态资源都已准备好时，CSP 不再允许 CDN。
     # 此处只检查资源，不执行下载；页面优先使用 /vendor。
@@ -887,7 +889,7 @@ def create_app(
     def index(request: Request) -> Response:
         # HTML 或 JS 变化需要重建页面；CSS 单独计版，执行中的会话也能更新样式。
         shell = STATIC / "index.html"
-        code, code_time = _asset_revision([shell, *sorted((assets / "js").glob("*.js"))])
+        code, code_time = _asset_revision([shell, *sorted((assets / "js").rglob("*.js"))])
         style, style_time = _asset_revision(sorted((assets / "styles").glob("*.css")))
         # 独立前端使用相对路径，工作台托管时给入口及其相对导入加上版本。
         page = shell.read_bytes().replace(b'src="assets/js/', f'src="/assets/{code}/js/'.encode())

@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+import logging
+import time
 import asyncio
 import contextlib
 import hashlib
@@ -535,10 +537,19 @@ class Session:
         self._last_compact_input = digest
         assembler = StreamAssembler()
         try:
-            async with contextlib.aclosing(request_chunks(
-                self.provider, self.model, system, request, [], kind="summary",
-                record=self._record_request, size=size,
-            )) as chunks:
+            async with contextlib.aclosing(
+                request_chunks(
+                    self.provider,
+                    self.model,
+                    system,
+                    request,
+                    [],
+                    kind="summary",
+                    record=self._record_request,
+                    observe=self._observe_request,
+                    size=size,
+                )
+            ) as chunks:
                 async for chunk in chunks:
                     assembler.feed(chunk)
         except ProviderError as exc:
@@ -632,9 +643,17 @@ class Session:
         )
         # 每次调用使用子转录自身的唯一 ID；同名 Agent 多次执行仍可独立查看。
         run_id = child.transcript.session_id
-        visible = (ev.TurnStarted, ev.TextDelta, ev.ReasoningDelta,
-                   ev.ToolStarted, ev.ToolFinished, ev.Notice, ev.HookBlocked,
-                   ev.TurnEnded)
+        visible = (
+            ev.TurnStarted,
+            ev.TextDelta,
+            ev.ReasoningDelta,
+            ev.ToolStarted,
+            ev.ToolFinished,
+            ev.Notice,
+            ev.HookBlocked,
+            ev.TurnEnded,
+            ev.ModelRequestUpdated,
+        )
         child_bus.subscribe(
             lambda e: self.bus.emit(ev.SubagentEvent(run_id, e))
             if isinstance(e, visible) else None
@@ -1064,51 +1083,154 @@ class Session:
             self.meter.retries += 1
         self.transcript.note("model_request", "模型流尝试", **record)
 
-    async def _stream(self, assembler, execution=None, task_id=None, prompt=None) -> None:
-        system = self.system_prompt
-        facts, seq, durable_goal = task_facts(execution, task_id, self.plan, self.tool_ctx.todos)
-        goal = prompt or durable_goal
 
-        def request_messages(force=False):
-            current = self._packed(self.messages, force=force)
-            # 接续时优先沿用转录中的原输入；压缩已涵盖当前目标时用程序事实补回。
-            if goal and not any(m.role == "user" and not m.is_meta and
-                                (m.text() == goal or m.text().startswith(goal + "\n"))
-                                for m in current):
-                return [*facts, Message("user", goal), *current]
-            return [*facts, *current]
+    def _observe_request(self, record):
+        # 关联真实会话，后台任务可沿注册会话找到这份转录。
+        data = {
+            **record,
+            "session_id": self.transcript.session_id,
+        }
 
-        specs = self._request_specs()
-        messages = request_messages()
-        size = request_size(self.model, system, messages, specs)
-        threshold = min(self.model.soft_budget, size.limit)
-        if size.estimate >= threshold or self.meter.needs_compaction:
-            # 先延迟尚未使用的 MCP 定义并归档大结果；仍放不下才考虑摘要。
-            self._pressure_defer = True
+        if data["phase"] == "blocked":
+            # 请求前拦截单列记录，避免计入 model_request 的尝试数。
+            self.transcript.note(
+                "model_request_blocked",
+                "模型请求未进入尝试",
+                **data,
+            )
+
+        # 正文与工具参数继续通过各自的原有事件交付。
+        self.bus.emit(ev.ModelRequestUpdated(data))
+
+    async def _stream(
+        self,
+        assembler,
+        execution=None,
+        task_id=None,
+        prompt=None,
+    ) -> None:
+        preparation_began = time.monotonic()
+
+        try:
+            system = self.system_prompt
+            facts, seq, durable_goal = task_facts(
+                execution,
+                task_id,
+                self.plan,
+                self.tool_ctx.todos,
+            )
+            goal = prompt or durable_goal
+
+            def request_messages(force=False):
+                current = self._packed(self.messages, force=force)
+                if goal and not any(
+                    message.role == "user"
+                    and not message.is_meta
+                    and (
+                        message.text() == goal or message.text().startswith(goal + "\n")
+                    )
+                    for message in current
+                ):
+                    return [*facts, Message("user", goal), *current]
+                return [*facts, *current]
+
             specs = self._request_specs()
-            messages = request_messages(force=True)
-            size = request_size(self.model, system, messages, specs)
-            floor = [*facts]
-            if goal:
-                floor.append(Message("user", goal))
-            request_size(self.model, system, floor, specs).require_fit()
-            if self.settings.auto_compact and (size.estimate >= threshold or self.meter.needs_compaction):
-                # 本轮用户目标、任务及审批不依赖模型摘要。其余旧消息最多汇总一次，
-                # 摘要失败后重新评估原请求，绝不直接发送超出硬上限的历史。
-                if await self.compact("auto", facts=floor, source_event_seq=seq, system=system):
-                    messages = request_messages(force=True)
-                    size = request_size(self.model, system, messages, specs)
+            messages = request_messages()
+            size = request_size(
+                self.model,
+                system,
+                messages,
+                specs,
+            )
+            threshold = min(self.model.soft_budget, size.limit)
 
-        async with contextlib.aclosing(request_chunks(
-            self.provider, self.model, system, messages, specs, kind="main",
-            record=self._record_request, size=size,
-        )) as stream:
+            if size.estimate >= threshold or self.meter.needs_compaction:
+                self._pressure_defer = True
+                specs = self._request_specs()
+                messages = request_messages(force=True)
+                size = request_size(
+                    self.model,
+                    system,
+                    messages,
+                    specs,
+                )
+
+                floor = [*facts]
+                if goal:
+                    floor.append(Message("user", goal))
+
+                request_size(
+                    self.model,
+                    system,
+                    floor,
+                    specs,
+                ).require_fit()
+
+                if self.settings.auto_compact and (
+                    size.estimate >= threshold or self.meter.needs_compaction
+                ):
+                    if await self.compact(
+                        "auto",
+                        facts=floor,
+                        source_event_seq=seq,
+                        system=system,
+                    ):
+                        messages = request_messages(force=True)
+                        size = request_size(
+                            self.model,
+                            system,
+                            messages,
+                            specs,
+                        )
+
+        except ProviderError as exc:
+            # 尚未进入 request_chunks，记录零次尝试的拦截。
+            try:
+                self._observe_request(
+                    {
+                        "request_id": uuid.uuid4().hex,
+                        "attempt_id": None,
+                        "attempt": 0,
+                        "model": self.model.id,
+                        "kind": "main",
+                        "phase": "blocked",
+                        "preparation_seconds": (time.monotonic() - preparation_began),
+                        "error_code": exc.error_code,
+                        "error_boundary": exc.error_boundary,
+                        "error_type": type(exc).__name__,
+                    }
+                )
+            except Exception as observation_error:
+                # 采集故障仅报告类型，原请求异常继续传播。
+                logging.getLogger(__name__).warning(
+                    "请求准备阶段观测失败，异常类型=%s",
+                    type(observation_error).__name__,
+                )
+            raise
+
+        # 请求策略自己的失败在这里处理，避免重复记录准备阶段拦截。
+        async with contextlib.aclosing(
+            request_chunks(
+                self.provider,
+                self.model,
+                system,
+                messages,
+                specs,
+                kind="main",
+                record=self._record_request,
+                observe=self._observe_request,
+                size=size,
+            )
+        ) as stream:
             async for chunk in stream:
                 assembler.feed(chunk)
+
                 for choice in chunk.get("choices") or []:
                     delta = choice.get("delta") or {}
+
                     if delta.get("content"):
                         self.bus.emit(ev.TextDelta(delta["content"]))
+
                     thinking = delta.get("reasoning_content") or delta.get("reasoning")
                     if thinking:
                         self.bus.emit(ev.ReasoningDelta(thinking))

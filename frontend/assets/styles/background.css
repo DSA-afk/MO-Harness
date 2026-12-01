@@ -12,6 +12,7 @@
 .background-run .availability{display:grid;justify-items:start;gap:16px;max-width:640px;padding:32px 0}
 .background-run .availability h3{font:600 var(--type-heading)/var(--line-heading) var(--font-ui)}
 .background-run .availability p{color:var(--text-secondary);overflow-wrap:anywhere}
+.background-run .availability p:empty{display:none}
 .background-run h2,.background-run h3,.background-run p{margin:0}
 .background-run .task-title{font-size:20px;line-height:30px;font-weight:600;overflow-wrap:anywhere}
 .background-run h3{font-size:15px;font-weight:600}
@@ -41,7 +42,6 @@
 .background-run .meta-path{max-width:230px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .background-run .meta-value{color:var(--text-primary);font-variant-numeric:tabular-nums}
 .background-run .meta-budget{gap:14px}
-.background-run .meta-help{margin-left:auto;gap:7px;font-size:12px}
 .background-run[data-mode="draft"] .meta-budget{display:none}
 .background-run .feedback{margin-top:12px;color:var(--text-secondary);font-size:13px;overflow-wrap:anywhere}
 .background-run .feedback:empty{display:none}
@@ -101,7 +101,6 @@
 @media(max-width:1100px){
 .background-run .task-header{align-items:flex-start;flex-direction:column;gap:16px}
 .background-run .task-actions{justify-content:flex-start}
-.background-run .meta-help{margin-left:0}
 
 }
 @media(max-width:760px){

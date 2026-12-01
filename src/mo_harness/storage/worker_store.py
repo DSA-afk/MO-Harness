@@ -629,6 +629,42 @@ class WorkerOwner:
             self.check(connection)
         self.local_lease_end = time.monotonic() + LEASE_SECONDS
 
+    def record_model_observation(self, payload):
+        # 起始、首增量、首正文和终态供运行中报告读取；拦截仍单独记录。
+        # 只保存结构化指标，正文和工具参数不进入观测事件。
+        if payload.get("phase") not in {
+            "started", "first_delta", "first_content", "finished", "blocked",
+        }:
+            return
+        fields = (
+            "phase", "request_id", "attempt_id", "attempt", "model", "kind",
+            "status", "error_code", "error_boundary", "error_type", "cause_type",
+            "http_status", "stream_stage", "first_delta_seconds",
+            "first_content_seconds", "duration_seconds", "request_elapsed_seconds",
+            "prompt_tokens", "completion_tokens", "cached_tokens", "finish_reasons",
+            "observation_errors", "preparation_seconds", "estimated_prompt_tokens",
+            "retry_count", "chunks_received", "circuit",
+        )
+        data = {key: payload[key] for key in fields if key in payload}
+        with self.database.transaction() as connection:
+            self.check(connection)
+            _event(
+                connection, self.task_id, "background_model_request",
+                data, self.attempt_id,
+            )
+            self.check(connection)
+
+    def record_resource_sample(self, payload):
+        # 只保存当前执行者的观测；取消后允许收尾采样，但不延长租约或授权新活动。
+        with self.database.transaction() as connection:
+            self.check(connection)
+            _event(
+                connection, self.task_id, "background_resource_sample",
+                {**payload, "worker_id": self.worker_id, "worker_pid": os.getpid()},
+                self.attempt_id,
+            )
+            self.check(connection)
+
     def observe_stop(self):
         with self.database.transaction() as connection:
             row = self.check(connection)

@@ -214,6 +214,40 @@ class TaskService:
             validate_event_page(after_seq)
             return load_event_page(connection, task_id, after_seq=after_seq)
 
+    def read_report(self, session_id, task_id):
+        from mo_harness.tasks.execution_report import build_report
+
+        # task_view 已核验会话及任务归属，Database.read 保持同一只读快照。
+        with self.task_view(session_id, task_id) as (connection, _):
+            tasks = [dict(row) for row in connection.execute(
+                "WITH RECURSIVE scope(task_id) AS ("
+                "SELECT task_id FROM tasks WHERE task_id=? UNION "
+                "SELECT t.task_id FROM tasks t JOIN scope s ON t.parent_task_id=s.task_id) "
+                "SELECT t.task_id,t.parent_task_id,t.session_id,t.status,s.config_version "
+                "FROM tasks t JOIN sessions s USING(session_id) "
+                "WHERE t.task_id IN scope ORDER BY t.task_id", (task_id,),
+            )]
+            ids = [task["task_id"] for task in tasks]
+            marks = ",".join("?" for _ in ids)
+            runs = [dict(row) for row in connection.execute(
+                "SELECT task_id,attempt_id AS execution_attempt_id,worker_id,"
+                "requests_used,tokens_charged AS tokens_charged_including_reservations,"
+                "uncertain,finished_at FROM background_runs "
+                f"WHERE task_id IN ({marks}) ORDER BY token", ids,
+            )]
+            tools = [dict(row) for row in connection.execute(
+                "SELECT task_id,attempt_id AS execution_attempt_id,invocation_id,tool_name,status "
+                f"FROM tool_invocations WHERE task_id IN ({marks}) ORDER BY invocation_id", ids,
+            )]
+            events = [dict(row) for row in connection.execute(
+                "SELECT task_id,attempt_id,event_id,event_type,seq,occurred_at,payload_json FROM task_events "
+                f"WHERE task_id IN ({marks}) ORDER BY task_id,seq", ids,
+            )]
+            for event in events:
+                event["payload"] = json.loads(event.pop("payload_json"))
+        # 释放读事务后计算，不持有数据库连接遍历或执行外部活动。
+        return build_report(tasks, runs, tools, events)
+
     def read_audit(self, session_id, task_id, *, child_id=None, after_seq=0):
         # 只投影审计字段，原工具输入、审批正文、自由文本及输出保留在执行记录中。
         with self.task_view(session_id, task_id) as (connection, _):
@@ -239,9 +273,27 @@ class TaskService:
             if row["recovery_capability"] is not None:
                 entry.update(recovery_capability=row["recovery_capability"], logical_operation_id=row["logical_operation_id"])
             # 固定代码写入的身份、布尔结论与引用可共享。其余输入不因出现在 JSON 中自动公开。
-            for key in ("invocation_id", "input_hash", "permission_mode", "approval_id", "approval_ids", "allowed",
-                        "answered_by", "requested_by", "stage", "disposition", "verdict", "status", "result_ref",
-                        "blocked", "request_allowed", "command_sha256", "exit_code"):
+            for key in (
+                "invocation_id",
+                "input_hash",
+                "permission_mode",
+                "approval_id",
+                "approval_ids",
+                "allowed",
+                "answered_by",
+                "requested_by",
+                "stage",
+                "disposition",
+                "verdict",
+                "status",
+                "result_ref",
+                "blocked",
+                "request_allowed",
+                "command_sha256",
+                "exit_code",
+                "execution_seconds",
+                "execution_error_type",
+            ):
                 if key in data:
                     entry[key] = data[key]
             if row["event_type"] == "background_execution_granted":

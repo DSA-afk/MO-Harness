@@ -265,9 +265,18 @@ class ManagedReviewTask(Tool):
 
         try:
             # 共用 BudgetedProvider。取消沿 await 传递，退出时关闭本地响应流。
-            async with aclosing(request_chunks(
-                self.provider, self.model, system, messages, [], kind="review", record=record,
-            )) as stream:
+            async with aclosing(
+                request_chunks(
+                    self.provider,
+                    self.model,
+                    system,
+                    messages,
+                    [],
+                    kind="review",
+                    record=record,
+                    observe=self.owner.record_model_observation,
+                )
+            ) as stream:
                 async for chunk in stream:
                     assembler.feed(chunk)
         except ReviewRequestBlocked as error:

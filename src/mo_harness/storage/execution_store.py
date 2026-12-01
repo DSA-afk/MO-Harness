@@ -11,7 +11,7 @@ import sqlite3
 import uuid
 from datetime import UTC, datetime
 from dataclasses import replace
-
+import math
 from mo_harness.storage.task_store import VersionConflict
 from mo_harness.security.permissions import MODES, Decision
 from mo_harness.storage.database import Database
@@ -951,12 +951,23 @@ class ExecutionStore:
         running: ToolInvocation,
         *,
         result: ToolResult,
+        execution_seconds: float | None = None,
+        execution_error_type: str | None = None,
     ) -> ToolInvocation:
-        """受信任运行时提交实际返回值；不接受模型或客户端宣称的完成。"""
+        """将实际结果与可用的本进程执行指标放入同一事务。"""
         with self.database.transaction() as connection:
-            return self._record_tool_result_in(connection, running, result)
+            return self._record_tool_result_in(
+                connection,
+                running,
+                result,
+                execution_seconds=execution_seconds,
+                execution_error_type=execution_error_type,
+            )
 
-    def _record_tool_result_in(self, connection, running, result):
+    def _record_tool_result_in(
+        self, connection, running, result, *,
+        execution_seconds=None, execution_error_type=None,
+    ):
         # 子执行者在同一事务追加关槽和唤醒；原调用版本与结果校验同源。
         if (
             not isinstance(running, ToolInvocation)
@@ -970,6 +981,25 @@ class ExecutionStore:
             or type(result.is_error) is not bool
         ):
             raise ContractError("结果必须包含字符串正文和明确的布尔错误标记")
+
+        # 旧调用和跨进程完成允许缺少本进程计时。
+        if execution_seconds is not None:
+            if (
+                type(execution_seconds) not in (int, float)
+                or not math.isfinite(execution_seconds)
+                or execution_seconds < 0
+            ):
+                raise ContractError(
+                    "execution_seconds 必须是有限非负数"
+                )
+
+        if execution_error_type is not None:
+            _text("execution_error_type", execution_error_type)
+            if not result.is_error:
+                raise ContractError(
+                    "执行异常类型必须对应错误结果"
+                )
+
         # 固定本次要提交的值；没有真实返回时，调用方不能构造成功结果补位。
         result = ToolResult(result.content, result.is_error)
 
@@ -1035,17 +1065,21 @@ class ExecutionStore:
             attempt_id=current.attempt_id,
             occurred_at=now,
             event_type="tool_result_saved",
-            payload=JsonObject(json.dumps(
-                {
-                    "invocation_id": current.invocation_id,
-                    "running_version": current.version,
-                    "invocation_version": updated.version,
-                    "input_hash": current.input_hash,
-                    "status": updated.status.value,
-                    "result_ref": result_ref,
-                },
-                ensure_ascii=False,
-            )),
+            payload=JsonObject(
+                json.dumps(
+                    {
+                        "invocation_id": current.invocation_id,
+                        "running_version": current.version,
+                        "invocation_version": updated.version,
+                        "input_hash": current.input_hash,
+                        "status": updated.status.value,
+                        "result_ref": result_ref,
+                        "execution_seconds": execution_seconds,
+                        "execution_error_type": execution_error_type,
+                    },
+                    ensure_ascii=False,
+                )
+            ),
         )
         if current.tool_name == "Task":
             # 子任务终态和父工具结果共享本事务，父轮随后才收到结果。

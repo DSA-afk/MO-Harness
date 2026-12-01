@@ -17,14 +17,23 @@ from mo_harness.core.streaming import parse_sse_line
 
 
 class ProviderError(Exception):
-    """端点拒绝或中断了请求。``status`` 为 HTTP 状态码（如有）。"""
+    """端点拒绝或中断请求，附带可核对的故障位置。"""
 
-    def __init__(self, message: str, status: int | None = None, *,
-                 transient: bool = False, retry_after: str | None = None) -> None:
+    def __init__(
+        self, message: str, status: int | None = None, *,
+        transient: bool = False, retry_after: str | None = None,
+        error_code: str = "unknown", error_boundary: str = "unknown",
+    ) -> None:
         super().__init__(message)
+
+        # 原有重试判定继续由 transient 和 HTTP 状态决定。
         self.status = status
         self.transient = transient or status in (408, 429, 500, 502, 503, 504)
         self.retry_after = retry_after
+
+        # 记录发生位置与类别，责任归因由后续评测结合证据完成。
+        self.error_code = error_code
+        self.error_boundary = error_boundary
 
 
 class Provider(Protocol):
@@ -77,46 +86,91 @@ class OpenAICompatProvider:
     ) -> AsyncIterator[dict[str, Any]]:
         key = api_key_for(spec, self._secrets)
         url = spec.base_url.rstrip("/") + "/chat/completions"
-        headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+        headers = {
+            "Authorization": f"Bearer {key}",
+            "Content-Type": "application/json",
+        }
         body = build_request(spec, system, messages, tools)
         options = {}
-        if spec.key_env == "MO_ISOLATED_MODEL" and spec.base_url == "http://mo-provider.invalid/v1":
+
+        if (
+            spec.key_env == "MO_ISOLATED_MODEL"
+            and spec.base_url == "http://mo-provider.invalid/v1"
+        ):
             options["transport"] = httpx.AsyncHTTPTransport(uds="/run/mo/provider.sock")
+
         try:
             async with (
                 httpx.AsyncClient(timeout=self._timeout, **options) as client,
                 client.stream("POST", url, headers=headers, json=body) as response,
             ):
                 if response.status_code != 200:
-                    detail = (await response.aread()).decode("utf-8", errors="replace")[:600]
+                    detail = (await response.aread()).decode("utf-8", errors="replace")[
+                        :600
+                    ]
                     raise ProviderError(
-                        f"{spec.id}: HTTP {response.status_code}: {detail.replace(key, '<key>')}",
+                        f"{spec.id}: HTTP {response.status_code}: "
+                        f"{detail.replace(key, '<key>')}",
                         response.status_code,
                         retry_after=response.headers.get("Retry-After"),
+                        error_code="http_error",
+                        error_boundary="http_response",
                     )
+
                 finished = False
                 async for line in response.aiter_lines():
-                    # 正常结束标记或明确的 finish_reason 才确认完整响应。半截 JSON
-                    # 即使碰巧能解析成完整工具参数，也不能被当作一个已完成的调用。
+                    # 完成标记与 finish_reason 共同提供响应完整性证据。
                     if line.startswith("data:") and line[5:].strip() == "[DONE]":
                         finished = True
                         break
+
                     try:
                         chunk = parse_sse_line(line)
                     except json.JSONDecodeError as exc:
-                        raise ProviderError(f"{spec.id}：无法解析流式响应行：{exc}") from exc
+                        raise ProviderError(
+                            f"{spec.id}：无法解析流式响应行：{exc}",
+                            error_code="invalid_sse",
+                            error_boundary="response_parse",
+                        ) from exc
+
                     if chunk is not None:
                         if not isinstance(chunk, dict) or "error" in chunk:
-                            raise ProviderError(f"{spec.id}：端点返回无效或错误的流式响应")
-                        if any(c.get("finish_reason") for c in chunk.get("choices") or []):
+                            raise ProviderError(
+                                f"{spec.id}：端点返回无效或错误的流式响应",
+                                error_code="invalid_response",
+                                error_boundary="response_parse",
+                            )
+
+                        if any(
+                            choice.get("finish_reason")
+                            for choice in chunk.get("choices") or []
+                        ):
                             finished = True
                         yield chunk
+
                 if not finished:
-                    raise ProviderError(f"{spec.id}：流在完成标记前中断", transient=True)
+                    raise ProviderError(
+                        f"{spec.id}：流在完成标记前中断",
+                        transient=True,
+                        error_code="incomplete_stream",
+                        error_boundary="stream_end",
+                    )
+
         except httpx.HTTPError as exc:
-            raise ProviderError(f"{spec.id}: {type(exc).__name__}: {exc}",
-                                transient=isinstance(exc, (httpx.NetworkError, httpx.TimeoutException,
-                                                           httpx.RemoteProtocolError))) from exc
+            # 请求记录另存异常类型，指标字段使用稳定类别和发生边界。
+            raise ProviderError(
+                f"{spec.id}: {type(exc).__name__}: {exc}",
+                transient=isinstance(
+                    exc,
+                    (
+                        httpx.NetworkError,
+                        httpx.TimeoutException,
+                        httpx.RemoteProtocolError,
+                    ),
+                ),
+                error_code="transport_error",
+                error_boundary="transport",
+            ) from exc
 
 
 

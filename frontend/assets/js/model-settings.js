@@ -67,8 +67,6 @@ function fillModelSettings(modelId, url, hasKey) {
   key.placeholder = hasKey ? "已配置，留空保持不变" : "输入 API Key";
   $("model-settings-reveal").setAttribute("aria-pressed", "false");
   $("model-settings-reveal").setAttribute("aria-label", "显示输入的 API Key");
-  $("model-settings-key-note").textContent = hasKey
-    ? "留空保留现有密钥；新密钥将加密保存在本机。" : "API Key 将加密保存在本机，不回传已保存的明文。";
 }
 function startAddingModel() {
   const context = modelSettingsContext;

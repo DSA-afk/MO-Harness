@@ -15,14 +15,14 @@ function setTodos(todos) {
       el("small", null, t.status === "in_progress" ? "进行中" : t.status === "completed" ? "已完成" : "待开始"));
     list.append(li);
   });
-  if (!todos || !todos.length) list.append(el("li", "empty", "还没有任务清单。开始对话后，在这里跟进执行进度。"));
+  if (!todos || !todos.length) list.append(el("li", "empty", "暂无任务清单"));
   const done = (todos || []).filter((t) => t.status === "completed").length;
   $("tasksum").textContent = todos && todos.length ? `${done}/${todos.length} 已完成` : "";
 }
-// 显示计划正文及行数；未收到计划时给出进入规划模式的提示。
+// 显示计划正文、行数或简短空态。
 function setPlan(plan) {
   const node = $("plan"); node.className = plan ? "note prose" : "note is-empty";
-  if (plan) renderMarkdown(node, plan); else node.textContent = "暂无计划。在对话中输入 /plan，先梳理方案再执行。";
+  if (plan) renderMarkdown(node, plan); else node.textContent = "暂无计划";
   $("plansum").textContent = plan ? `${plan.split("\n").length} 行计划` : "";
 }
 // 用量缺失时返回；更新快照、上下文圆环、累计计数和三维核心说明。
@@ -42,8 +42,9 @@ function setUsage(u) {
   const total = (value) => value == null ? "—" : fmt(value);
   $("usage-total-input").textContent = total(u.total_prompt); $("usage-total-output").textContent = total(u.total_completion);
   $("usage-context-percent").textContent = known ? `${pct.toFixed(1)}%` : "—";
-  $("usage-context-count").textContent = known ? `${fmt(u.context_used)} / ${windowLabel} Token` : "容量未知";
-  $("usage-context-note").textContent = Number(u.soft_budget) > 0 ? `压缩阈值 ${fmt(u.soft_budget)} Token` : "按最近一次输入与输出估算";
+  const contextCount = $("usage-context-count");
+  contextCount.textContent = known ? `${fmt(u.context_used)} / ${windowLabel} Token` : "容量未知";
+  contextCount.title = Number(u.soft_budget) > 0 ? `压缩阈值 ${fmt(u.soft_budget)} Token` : "按最近一次输入与输出估算";
   $("usage-context-bar").style.width = ratio + "%";
   $("usage-context-bar").classList.toggle("over", Number(u.soft_budget) > 0 && u.context_used >= u.soft_budget);
   $("tin").textContent = fmt(u.prompt_tokens); $("tout").textContent = fmt(u.completion_tokens);

@@ -31,7 +31,7 @@ function drawOutputs() {
     li.onclick = () => openOutput(o); li.onkeydown = (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); openOutput(o); } };
     ul.append(li);
   });
-  if (!list.length) ul.append(el("li", "empty", "完成的结果会显示在这里。"));
+  if (!list.length) ul.append(el("li", "empty", "暂无结果"));
   $("outcount").textContent = `${list.length} 项结果`;
 }
 // 卡片字段和文件按钮从结果对象生成；打开文件仍走服务端请求，完整正文使用安全 Markdown。
