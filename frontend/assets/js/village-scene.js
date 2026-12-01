@@ -2,6 +2,7 @@ import { chooseSide, diffMetric } from "./village-model.js";
 import { layoutVillage } from "./village-layout.js";
 import { createTerrain } from "./village-terrain.js";
 import { painters, drawTree, drawPerson, drawFoundation, drawConstruction, painterBounds } from "./painters/index.js";
+import { canvasAlpha, canvasTheme } from "./theme-tokens.js";
 
 const fade = (value) => Math.min(1, Math.max(0, value));
 const lanternKeeper = { id: "person", kind: "person", x: .58, depth: .71 };
@@ -120,9 +121,8 @@ export function createVillageScene(camera) {
   function draw(ctx, view, now, motion) {
     placed = [];
     lastView = view;
-    if (view.open < .012 || !data) return;
     const layers = [[], [], [], []];
-    for (const object of objects) {
+    for (const object of view.open > .012 ? objects : []) {
       const { slot, current, kind, track } = object;
       const projected = terrain.project(slot, view);
       if (projected.x < -130 || projected.x > width + 130) continue;
@@ -133,7 +133,8 @@ export function createVillageScene(camera) {
       layers[projected.layer].push({ object, thing, bounds });
     }
     ctx.save();
-    const alpha = Math.min(1, view.open * 1.53);
+    // 没有记录也保留真实入口的地平线，只在贴地视角绘制已知地物。
+    const alpha = Math.min(1, .64 + view.open * .70);
     for (const [layer, group] of layers.entries()) {
       ctx.globalAlpha = alpha;
       terrain.draw(ctx, layer, view);
@@ -148,8 +149,8 @@ export function createVillageScene(camera) {
     }
     if (!foreground) {
       foreground = ctx.createLinearGradient(0, height * .78, 0, height);
-      foreground.addColorStop(0, "rgba(8,13,16,0)");
-      foreground.addColorStop(1, "rgba(8,13,16,.46)");
+      foreground.addColorStop(0, canvasAlpha("shadow", 0));
+      foreground.addColorStop(1, canvasAlpha("shadow", canvasTheme() === "dark" ? .46 : .22));
     }
     ctx.globalAlpha = alpha;
     ctx.fillStyle = foreground;
@@ -164,9 +165,9 @@ export function createVillageScene(camera) {
     ctx.save();
     if (star && object.kind === "tree") {
       const line = ctx.createLinearGradient(x, y, star.x, star.y);
-      line.addColorStop(0, "rgba(255,229,175,.68)");
-      line.addColorStop(.6, "rgba(245,226,193,.36)");
-      line.addColorStop(1, "rgba(255,235,202,.72)");
+      line.addColorStop(0, canvasAlpha("lantern", .68));
+      line.addColorStop(.6, canvasAlpha("lantern-glow", .36));
+      line.addColorStop(1, canvasAlpha("lantern", .72));
       ctx.strokeStyle = line;
       ctx.lineWidth = 1.2;
       ctx.beginPath();
@@ -175,7 +176,7 @@ export function createVillageScene(camera) {
       ctx.stroke();
     }
     const spread = Math.max(10, (bounds.right - bounds.left) * .34);
-    ctx.strokeStyle = "rgba(255,224,163,.70)";
+    ctx.strokeStyle = canvasAlpha("lantern", .70);
     ctx.lineWidth = 1.3;
     ctx.beginPath();
     ctx.moveTo(x - spread, thing.y + 6);
@@ -196,6 +197,7 @@ export function createVillageScene(camera) {
   return {
     setData, setProgress,
     resize,
+    updateTheme() { foreground = null; terrain.clearCache(); },
     draw, hit,
     items: () => metrics,
     finishChanges() { for (const object of objects) object.transition = null; },

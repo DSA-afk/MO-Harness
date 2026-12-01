@@ -124,6 +124,18 @@ class ModelSpec:
     echo_reasoning: bool = False
     parallel_tool_calls: bool = True
     extra_body: dict[str, Any] = field(default_factory=dict)
+    supports_images: bool | None = None
+
+    @property
+    def accepts_images(self) -> bool:
+        # 自定义兼容端点以模型设置为准；自动模式只识别已知百炼视觉模型。
+        if self.supports_images is not None:
+            return self.supports_images
+        return self.base_url.rstrip("/") == "https://dashscope.aliyuncs.com/compatible-mode/v1" and (
+            self.id in {"qwen4-max", "kimi-k3"} or self.id.startswith(
+                ("qwen4-max-", "qwen3.8-", "qwen3.7-", "qwen3.6-", "qwen3.5-", "qwen3-vl-", "qwen2.5-vl-")
+            )
+        )
 
 
 
@@ -158,6 +170,8 @@ def load_models(paths: list[Path] | None = None) -> dict[str, ModelSpec]:
             )
         if not merged.get("base_url") or not merged.get("key_env"):
             raise ConfigError(f"models.toml：模型 {model_id} 需要 base_url 和 key_env")
+        if merged.get("supports_images") is not None and not isinstance(merged["supports_images"], bool):
+            raise ConfigError(f"models.toml：模型 {model_id} 的 supports_images 必须是布尔值")
         # 兼容读取旧配置中的两个键，但不再允许默认段或模型条目覆盖统一策略。
         merged["context_window"] = CONTEXT_WINDOW
         merged["soft_budget"] = CONTEXT_SOFT_BUDGET
@@ -187,8 +201,13 @@ def load_secrets(path: Path | None = None) -> dict[str, str]:
     return secrets
 
 
-def save_model_connection(model: ModelSpec | None, model_id: str, base_url: str, api_key: str = "", *, make_default: bool = True) -> ModelSpec:
+def save_model_connection(
+    model: ModelSpec | None, model_id: str, base_url: str, api_key: str = "", *,
+    make_default: bool = True, image_input: str | None = None,
+) -> ModelSpec:
     # 此函数仅由明确的页面保存操作调用；先验证和加密，再原子替换本机设置。
+    if image_input not in (None, "auto", "enabled", "disabled"):
+        raise ConfigError("图片输入设置无效")
     model_id, base_url, api_key = model_id.strip(), base_url.strip().rstrip("/"), api_key.strip()
     if (not model_id or len(model_id) > 200 or len(base_url) > 2048 or len(api_key) > 8192
             or any(ord(c) < 32 for c in model_id + base_url + api_key)):
@@ -217,6 +236,9 @@ def save_model_connection(model: ModelSpec | None, model_id: str, base_url: str,
     # 新增使用 ModelSpec 默认参数，编辑则保留原模型的高级参数。
     updated = (ModelSpec(id=model_id, base_url=base_url, key_env=key_env) if model is None
                else replace(model, id=model_id, base_url=base_url, key_env=key_env))
+    if image_input is not None:
+        # 老客户端省略字段时保留原值；显式恢复自动识别会清除本机覆盖。
+        updated.supports_images = {"auto": None, "enabled": True, "disabled": False}[image_input]
     preferences["models"][model_id] = {key: value for key, value in asdict(updated).items()
                                        if key not in {"id", "context_window", "soft_budget"}}
     if model_id in preferences.get("deleted_models", []):

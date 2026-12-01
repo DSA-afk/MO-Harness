@@ -3,12 +3,14 @@ import * as evaluation from "./evaluation.js";
 import { hideMenu, input, syncSubmit } from "./composer.js";
 import { $, el, motionEase, motionPreference, reduce, revealSurface } from "./dom.js";
 import { applyEditorTheme, editor, setFileTree, view } from "./files.js";
+import { requestFrame } from "./frame-scheduler.js";
 import {
   choice, choiceAnchor, closeChoice, closeUsage, closeWorkspaceMenu,
   toggleWorkspaceMenu, usagePopover,
 } from "./menus.js";
 import { newTab } from "./sessions.js";
 import { DRAFT_SESSION, conversation } from "./session-state.js";
+import { subscribeWorld } from "./world.js";
 
 /* ---------------- 展示工作区：不发送新协议，只切换原有界面的可见性 ---------------- */
 
@@ -41,21 +43,31 @@ function beginNewEntry() {
   setWorkspace("chat");
 }
 const pageScrollPositions = new Map();
+const narrowWorkspace = matchMedia("(max-width: 720px)");
 let sidebarPreference = null;
 try { const saved = localStorage.getItem("mo-harness-sidebar"); if (saved === "expanded" || saved === "collapsed") sidebarPreference = saved; } catch (_) {}
 function setSidebar(collapsed, persist = false) {
   const previousFocus = document.activeElement;
   $("app").classList.toggle("sidebar-collapsed", collapsed);
+  const sidebarOverlaysContent = narrowWorkspace.matches && !collapsed;
+  $("sidebar-dismiss").hidden = !sidebarOverlaysContent;
+  $("workspace-stage").inert = sidebarOverlaysContent;
   $("sidebar-toggle").setAttribute("aria-expanded", String(!collapsed));
   const text = collapsed ? "展开侧边栏" : "折叠侧边栏"; $("sidebar-toggle").setAttribute("aria-label", text); $("sidebar-toggle").dataset.tooltip = text;
   // 收起后不再插入重复会话按钮，原列表或品牌上的焦点交给仍可见的展开按钮。
   if (collapsed && ($("sidebar-recent").contains(previousFocus) || $("brand").contains(previousFocus) || previousFocus === $("nav-sessions"))) $("sidebar-toggle").focus();
   if (persist) { sidebarPreference = collapsed ? "collapsed" : "expanded"; try { localStorage.setItem("mo-harness-sidebar", sidebarPreference); } catch (_) {} }
-  requestAnimationFrame(() => { if (editor && workspace === "files") editor.layout(); });
+  requestFrame(() => { if (editor && workspace === "files") editor.layout(); });
 }
-setSidebar(sidebarPreference ? sidebarPreference === "collapsed" : innerWidth < 720);
-$("sidebar-toggle").onclick = () => setSidebar(!$("app").classList.contains("sidebar-collapsed"), true);
-window.addEventListener("resize", () => { if (!sidebarPreference) setSidebar(innerWidth < 720); });
+const syncSidebar = () => setSidebar(narrowWorkspace.matches || sidebarPreference === "collapsed");
+syncSidebar();
+// 窄窗展开为临时覆盖层，桌面仍沿用用户的侧栏宽度偏好。
+$("sidebar-toggle").onclick = () => setSidebar(!$("app").classList.contains("sidebar-collapsed"), !narrowWorkspace.matches);
+narrowWorkspace.addEventListener("change", syncSidebar);
+$("sidebar-dismiss").onclick = () => { setSidebar(true); $("sidebar-toggle").focus(); };
+$("workspace-nav").addEventListener("click", event => {
+  if (!$("sidebar-dismiss").hidden && event.target.closest("[data-workspace],#nav-new,.stab")) setSidebar(true);
+}, true);
 // 会话列表单独保存折叠偏好；隐藏现有节点，不清空会话、阅读位置或输入草稿。
 let recentCollapsed = false, recentMotion = null, recentScrollTop = 0;
 function setRecentCollapsed(collapsed, persist = false, animated = persist) {
@@ -201,8 +213,27 @@ function setWorkspace(next, { freshTask = freshTaskOnEntry } = {}) {
     (next === "chat" ? input : next === "tasks" ? $("entry-task") : next === "evaluation" ? $("eval-title") : next === "files" ? view === "result" ? $("result") : $("viewer") : $("panel-title")).focus();
   }
   if (workspaceNode(next) === $("utility-panel")) $("utility-panel").querySelector(".utility-scroll").scrollTop = pageScrollPositions.get(next) || 0;
-  requestAnimationFrame(() => { if (editor && workspace === "files") editor.layout(); });
+  requestFrame(() => { if (editor && workspace === "files") editor.layout(); });
 }
+
+const evaluationEntry = $("nav-evaluation"), evaluationDot = $("nav-evaluation-status");
+subscribeWorld("evaluation", fact => {
+  const status = fact?.status;
+  const descriptions = [];
+  if (fact?.running) descriptions.push("有评测正在运行");
+  if (status === "review") descriptions.push("有评测运行需核对");
+  const description = descriptions.join("，");
+  evaluationDot.hidden = !description;
+  evaluationDot.toggleAttribute("data-running", !!fact?.running);
+  evaluationDot.dataset.status = status || "";
+  evaluationEntry.dataset.tooltip = description ? `评测 · ${description}` : "评测";
+  if (description) evaluationEntry.setAttribute("aria-description", description);
+  else evaluationEntry.removeAttribute("aria-description");
+});
+document.addEventListener("visibilitychange", () => {
+  evaluationDot.style.animationPlayState = document.hidden ? "paused" : "";
+});
+
 // 主导航重复点击当前功能页时返回对话；切换其他入口仍直接打开目标页。
 // 仅按钮点击使用切换语义，程序调用 setWorkspace（如打开另一个文件）继续保持幂等。
 document.querySelectorAll("[data-workspace]").forEach((b) => {
@@ -227,7 +258,9 @@ document.addEventListener("keydown", (e) => {
   } else if (choice.matches(":popover-open")) {
     if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); closeChoice(); return; }
     if (e.key === "Tab") closeChoice();
-  } else if (e.key === "Escape" && $("files-workspace").classList.contains("show-tree") && innerWidth <= 720) {
+  } else if (e.key === "Escape" && !$("sidebar-dismiss").hidden) {
+    e.preventDefault(); e.stopImmediatePropagation(); setSidebar(true); $("sidebar-toggle").focus();
+  } else if (e.key === "Escape" && $("files-workspace").classList.contains("show-tree") && narrowWorkspace.matches) {
     e.preventDefault(); e.stopImmediatePropagation(); setFileTree(false, true);
   }
 }, true);

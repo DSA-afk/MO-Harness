@@ -2,11 +2,15 @@ import { editor } from "./files.js";
 import { token } from "./access.js";
 import * as backgroundRun from "./background.js";
 import { childRuns, openChild, selectedChild } from "./children.js";
+import { hasImageDrafts } from "./chat-images.js";
 import { input, sharedDraft } from "./composer.js";
 import { ws } from "./connection.js";
 import { $ } from "./dom.js";
+import { canReload as evaluationCanReload } from "./evaluation.js";
 import { syncSelectors } from "./menus.js";
 import { modelSettingsDialog } from "./model-settings.js";
+import { requestFrame } from "./frame-scheduler.js";
+import { refreshCanvasTheme } from "./theme-tokens.js";
 import { setWorkspace, workspace } from "./navigation.js";
 import { DRAFT_SESSION, approvals, composerDrafts, conversation, responseStates, sessionStates } from "./session-state.js";
 import { newTab, restoreComposer, switchTo } from "./sessions.js";
@@ -22,7 +26,9 @@ try {
 
 function frontendCanReload() {
   return !!conversation.snapshot && !!ws && ws.readyState === WebSocket.OPEN && !conversation.busy && !conversation.pendingCreation && !approvals.length
+    && !hasImageDrafts() // 图片草稿只驻留本页，等发送或移除后再重载代码。
     && !modelSettingsDialog.open
+    && evaluationCanReload()
     && backgroundRun.canReload()
     && !responseStates.size && !conversation.tabs.some(tab => tab.busy || tab.waiting)
     && ![...childRuns.values()].some(run => run.status === "working");
@@ -55,7 +61,7 @@ function restoreFrontendState() {
   if (saved.session === DRAFT_SESSION && conversation.snapshot) {
     newTab();
     if (conversation.draft && saved.sessionDraft) {
-      if (conversation.draft.models.includes(saved.sessionDraft.model)) conversation.draft.model = saved.sessionDraft.model;
+      if (conversation.draft.chat_models.includes(saved.sessionDraft.model)) conversation.draft.model = saved.sessionDraft.model;
       if (["default", "acceptEdits", "bypassPermissions", "plan"].includes(saved.sessionDraft.mode)) conversation.draft.mode = saved.sessionDraft.mode;
       conversation.snapshot.model = conversation.draft.model; conversation.snapshot.mode = conversation.draft.mode;
       $("model").value = conversation.snapshot.model; $("mode").value = conversation.snapshot.mode; syncSelectors();
@@ -64,7 +70,7 @@ function restoreFrontendState() {
   restoreComposer(composerDrafts.get(conversation.id) || "");
   if (["chat", "files", "tasks", "extensions"].includes(saved.workspace)) setWorkspace(saved.workspace, {freshTask:false});
   if (childRuns.has(saved.child)) openChild(saved.child);
-  requestAnimationFrame(() => {
+  requestFrame(() => {
     if (Number.isFinite(saved.scroll)) $("log").scrollTop = saved.scroll;
     if (saved.focus) { input.focus({preventScroll:true}); if (Array.isArray(saved.selection)) input.setSelectionRange(...saved.selection); }
   });
@@ -92,6 +98,7 @@ async function replaceStyles(revision, signal) {
       next.media = links[i].media;
       links[i].remove();
     });
+    refreshCanvasTheme();
   } catch (error) {
     replacements.forEach(link => link.remove());
     throw error;
@@ -134,7 +141,7 @@ function startFrontendReload() {
       } else if (style !== appliedStyle) {
         await replaceStyles(style, request.signal);
         appliedStyle = style;
-        if (editor && workspace === "files") requestAnimationFrame(() => editor.layout());
+        if (editor && workspace === "files") requestFrame(() => editor.layout());
       }
     } catch (_) {
       // 下次轮询重试，草稿、审批及底层 WebSocket 均由原页面继续持有。

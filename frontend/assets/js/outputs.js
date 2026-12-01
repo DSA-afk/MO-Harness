@@ -10,7 +10,11 @@ const outputs = new Map();     // 按标签 ID 保存结果卡片列表，最新
 // 每轮整理提示词、工具数、错误数、写入文件和回答正文；每个标签最多保存 30 张结果卡片。
 function recordOutput(e) {
   // 页面接入前已经开始的轮次没有对应 TurnStarted，使用历史中最后一条用户输入。
-  if (!conversation.turn) { const asked = [...document.querySelectorAll("#log .u")].pop(); conversation.turn = { prompt: asked ? asked.textContent : "", tools: null, errors: 0, files: new Set() }; }
+  if (!conversation.turn) {
+    const asked = [...document.querySelectorAll("#log .u")].pop();
+    const prompt = asked?.textContent || (asked?.querySelector(".message-images") ? "图片对话" : "");
+    conversation.turn = { prompt, tools: null, errors: 0, files: new Set() };
+  }
   const text = (e.text || "").trim();
   const first = (text.split(/\n/).find((l) => l.trim()) || "").replace(/^[#*\s]+|\*+$/g, "").replace(/`/g, "");
   const tag = e.reason === "done" ? (conversation.turn.errors ? "kill" : "pass") : "kill";

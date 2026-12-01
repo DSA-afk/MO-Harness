@@ -1,9 +1,10 @@
 import { showApproval } from "./approvals.js";
+import { imageDraft, moveImageDraft } from "./chat-images.js";
 import { resetChildView } from "./children.js";
 import { hideMenu, input, renderResponseStatus, sendUserPrompt, syncSubmit } from "./composer.js";
 import { send, ws } from "./connection.js";
 import { $, el, outlineIcon } from "./dom.js";
-import { bumpTurns, loadState } from "./events.js";
+import { bumpTurns, loadState, publishChatState } from "./events.js";
 import { resetFileView } from "./files.js";
 import { choice, choiceAnchor, closeChoice, openChoice } from "./menus.js";
 import { beginNewEntry, setWorkspace, workspace } from "./navigation.js";
@@ -25,13 +26,18 @@ function setBusy(value) { conversation.busy = value; syncTab(); syncSubmit(); $(
 /* ---------------- 会话标签：展示列表、切换会话、新建及关闭请求 ---------------- */
 // 标签优先显示等待审批，再显示执行中；只有多个标签时才提供关闭按钮。
 function renderSessions() {
-  if (choice.matches(":popover-open") && choiceAnchor?.closest("#stabs")) closeChoice(false);
-  const bar = $("stabs"); bar.replaceChildren();
+  const bar = $("stabs"), scrollTop = bar.scrollTop;
+  const menuOpen = choice.matches(":popover-open") && bar.contains(choiceAnchor);
+  const focused = menuOpen ? choiceAnchor : document.activeElement;
+  const focusedSession = bar.contains(focused) ? focused.closest(".session-row")?.dataset.sessionId : null;
+  if (menuOpen) closeChoice(false);
+  bar.replaceChildren();
   // 数量来自实际会话列表；列表收起时仍同步，后续展开不依赖重新请求。
   $("recent-count").textContent = String(conversation.tabs.length);
   if (!conversation.tabs.length) bar.append(el("p", "empty", "暂无会话"));
   conversation.tabs.forEach((t, i) => {
     const row = el("div", "session-row"), b = el("button", "stab"); b.type = "button";
+    row.dataset.sessionId = t.id;
     b.setAttribute("role", "tab"); b.setAttribute("aria-selected", String(t.id === conversation.id)); b.setAttribute("aria-controls", "chat-workspace");
     b.tabIndex = t.id === conversation.id || (i === 0 && !conversation.tabs.some(tab => tab.id === conversation.id)) ? 0 : -1;
     b.title = `${t.label} · ${t.model}` + (i < 9 ? ` · Alt+${i + 1}` : "");
@@ -60,6 +66,15 @@ function renderSessions() {
     }
     bar.append(row);
   });
+  // 会话状态刷新会重建列表，按运行身份恢复键盘焦点和阅读位置。
+  if (focusedSession && bar.getClientRects().length && !bar.inert) {
+    const row = [...bar.children].find(item => item.dataset.sessionId === focusedSession);
+    const button = (focused.classList.contains("session-close") && row?.querySelector(".session-close"))
+      || row?.querySelector(".stab") || bar.querySelector('.stab[tabindex="0"]');
+    if (button?.classList.contains("stab")) bar.querySelectorAll(".stab").forEach(item => { item.tabIndex = item === button ? 0 : -1; });
+    (button || $("recent-toggle")).focus({ preventScroll: true });
+  }
+  bar.scrollTop = scrollTop;
 }
 // 切换标签清空文件查看缓存并请求新 State；服务端会话不会因浏览器切换而停止。
 function switchTo(id, snapshot = null, keepTaskView = false) {
@@ -75,6 +90,7 @@ function switchTo(id, snapshot = null, keepTaskView = false) {
   resetChildView();
   showApproval();
   conversation.id = id; resetFileView(); renderSessions();
+  publishChatState();
   if (snapshot) loadState(snapshot); else send({ type: "state" });
   if (!inTask) restoreComposer(composerDrafts.get(id) || "");
   renderResponseStatus();
@@ -91,7 +107,13 @@ function newTab() {
   const source = conversation.snapshot.tab === conversation.id ? conversation.snapshot : sessionStates.get(conversation.id);
   if (!conversation.draft && !source) return;
   composerDrafts.set(conversation.id, input.value);
-  conversation.draft ||= { baseTab: conversation.id, model: source.model, mode: source.mode, cwd: source.cwd, models: source.models };
+  if (!conversation.draft) {
+    const chatModels = source.chat_models ?? source.models;
+    // 先保留仍可选的旧模型。旧模型已退出目录时，新草稿取首个免费候选。
+    const model = chatModels.includes(source.model) ? source.model : chatModels[0] ?? "";
+    conversation.draft = { baseTab: conversation.id, model, mode: source.mode, cwd: source.cwd,
+      models: source.models, chat_models: chatModels };
+  }
   conversation.id = DRAFT_SESSION; resetFileView();
   // 只重置显示状态，原会话及后台运行不受影响；草稿没有侧栏会话条目。
   loadState({ ...conversation.snapshot, ...conversation.draft, tab: DRAFT_SESSION, session_id: "", label: "新会话", history: [], subagents: [], reply_timing:null, busy: false, todos: [], plan: "", touched: [], approvals: [], usage: {} });
@@ -116,15 +138,31 @@ function finishNewSession() {
   // active仅由服务端回复创建请求的连接。先绑定真实ID，再发送模式、标题和原问题。
   const activate = conversation.id === DRAFT_SESSION;
   conversation.pendingCreation = null;
+  // 创建成功后把图片草稿交给真实会话。若首条图片发送被拒，用户在该会话内重试。
+  if (request.submission) {
+    moveImageDraft(DRAFT_SESSION, request.target);
+    composerDrafts.set(request.target, request.submission.rawText);
+  }
   if (activate) switchTo(request.target, snapshot);
   composerDrafts.delete(DRAFT_SESSION); conversation.draft = null;
   responseStates.delete(DRAFT_SESSION);
-  nameFromQuestion(request.target, request.text);
+  nameFromQuestion(request.target, request.text || "图片对话");
   if (snapshot.mode !== request.mode) send({ type: "prompt", tab: request.target, text: "/mode " + request.mode });
-  sendUserPrompt(request.text, request.target);
-  if (activate) restoreComposer(""); else syncSubmit();
+  sendUserPrompt(request.text, request.target, request.submission);
+  if (activate && !request.submission) restoreComposer(""); else syncSubmit();
 }
-function closeTab(id) { send({ type: "tab_close", tab: id }); }
+function closeTab(id) {
+  const tab = conversation.tabs.find(entry => entry.id === id);
+  if (!tab) return;
+  const draft = id === conversation.id && workspace !== "tasks" ? input.value : composerDrafts.get(id);
+  const images = imageDraft(id);
+  const consequences = [];
+  // 服务端关闭会话时会取消当前轮次，本地草稿也会在关闭回执后清理。
+  if (tab.busy || tab.waiting) consequences.push("当前执行和待确认操作会结束。");
+  if (draft?.trim() || images.reading || images.files.length) consequences.push("未发送的草稿会丢失。");
+  if (consequences.length && !window.confirm(`关闭「${tab.label}」？\n${consequences.join("\n")}`)) return;
+  send({ type: "tab_close", tab: id });
+}
 
 export {
   closeTab, finishNewSession, nameFromQuestion, newTab, renderSessions, restoreComposer,

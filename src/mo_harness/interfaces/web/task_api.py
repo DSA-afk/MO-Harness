@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response,
 from pydantic import BaseModel, ConfigDict, Field
 
 from mo_harness.config import ConfigError
+from mo_harness.interfaces.web.runtime_monitor import RuntimeMonitor
 from mo_harness.runtime.background_config import capture_runtime
 from mo_harness.storage.database import Database, DatabaseError
 from mo_harness.storage.event_store import EventStoreError, load_event_page
@@ -146,6 +147,7 @@ def background_router(
     model_id: str,
     token: str,
     origins: set[str],
+    monitor: RuntimeMonitor | None = None,
 ) -> APIRouter:
     # 只读探测现有库；创建和升级仅在用户明确点击启用后发生，路径不接受 HTTP 覆盖。
     enabled = False
@@ -156,12 +158,14 @@ def background_router(
         except (DatabaseError, sqlite3.Error, OSError):
             pass  # 原库保持不动，启用入口继续按既有身份与备份规则处理。
     service = TaskService(database)
+    monitor = monitor or RuntimeMonitor(database)
+    monitor.is_enabled = lambda: enabled
 
     def authorize(request: Request, response: Response) -> None:
         authorize_local(request, response, token=token, origins=origins)
-        # 未启用时只允许读取上下文或明确启用，不能创建会话、提交或启动执行。
+        # 未启用时仍可观察健康；创建会话、提交和启动仍要求显式启用。
         if not enabled and request.url.path not in {
-            "/api/background/context", "/api/background/enable",
+            "/api/background/context", "/api/background/enable", "/api/background/monitor",
         }:
             raise HTTPException(503, "后台运行尚未启用，请先在页面点击“启用后台运行”")
 
@@ -195,6 +199,11 @@ def background_router(
             "model_id": model_id,
         }
 
+    @router.get("/monitor")
+    def runtime_monitor():
+        # 前端轮询复用同一份本地快照，认证沿用普通后台接口。
+        return monitor.current()
+
     @router.post("/enable")
     def enable(body: Payload):
         nonlocal enabled
@@ -203,6 +212,7 @@ def background_router(
                 # 显式初始化复用原事务、身份核对及升级备份；重复点击不重复创建任务。
                 database.initialize(backup_dir=database.path.parent / "backups")
                 enabled = True
+                monitor.invalidate()
             return context()
 
     @router.post("/sessions/{session_id}/tasks")
@@ -327,6 +337,12 @@ def background_router(
     @router.get(task_path + "/snapshot")
     def snapshot(session_id: str, task_id: str, after_seq: int = Query(default=0, ge=0)):
         return read_snapshot(session_id, task_id, after_seq)[1]
+
+    @router.get(task_path + "/report")
+    def report(session_id: str, task_id: str):
+        # 与 CLI 共用会话归属检查和只读任务树报告。
+        with api_errors():
+            return service.read_report(session_id, task_id)
 
     @router.post(task_path + "/start", status_code=202)
     def launch(session_id: str, task_id: str, body: Limits):

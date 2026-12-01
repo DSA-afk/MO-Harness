@@ -1,7 +1,9 @@
+import { canvasAlpha, canvasColor } from "./theme-tokens.js";
+
 const uiFont = '"Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif';
 const serif = '"Noto Serif SC","Source Han Serif SC","Songti SC",Georgia,serif';
-const states = { unknown: "尚未测量", passed: "通过", failed: "失败", setup_error: "初始化异常" };
-const colors = ["#dfa28c", "#8fb0e0", "#e0654f"];
+const states = { unknown: "尚未测量", passed: "通过", failed: "失败", setup_error: "初始化异常", running: "正在测试", completed: "执行结束，未评分", review: "需人工核对" };
+const colors = ["trajectory-model", "trajectory-tool", "star-failed"];
 const widths = [5, 3, 5.5];
 const measured = (value) => Number.isFinite(value) && value >= 0;
 const seconds = (value) => `${value.toFixed(2)} 秒`;
@@ -17,7 +19,7 @@ export function drawTrajectory(ctx, width, height, star, fade, time, motion, noi
   for (const step of steps) {
     knownByKind[step.kind] = (knownByKind[step.kind] ?? 0) + step.seconds;
   }
-  glow(x, y, 96, "6,8,12", .72 * fade);
+  glow(x, y, 96, "sky-top", .72 * fade);
   if (total > 0) {
     const length = 12.5;
     const limit = fade * length;
@@ -37,7 +39,7 @@ export function drawTrajectory(ctx, width, height, star, fade, time, motion, noi
       const end = start + step.seconds / total * length;
       const visible = Math.min(end, limit);
       if (visible > start) {
-        ctx.strokeStyle = colors[kind];
+        ctx.strokeStyle = canvasColor(colors[kind]);
         ctx.lineWidth = widths[kind];
         ctx.beginPath();
         ctx.moveTo(...point(start, kind));
@@ -48,7 +50,7 @@ export function drawTrajectory(ctx, width, height, star, fade, time, motion, noi
       start = end;
     }
     ctx.setLineDash([]);
-    glow(...point(limit, 0), 12, "255,240,210", .8 * fade);
+    glow(...point(limit, 0), 12, "lantern-highlight", .8 * fade);
   }
 
   const narrow = width < 600;
@@ -64,11 +66,11 @@ export function drawTrajectory(ctx, width, height, star, fade, time, motion, noi
 
   ctx.globalAlpha = fade;
   ctx.textAlign = !narrow && right ? "right" : "left";
-  ctx.fillStyle = "#f1e8d8";
+  ctx.fillStyle = canvasColor("canvas-text");
   ctx.font = `600 16px ${serif}`;
   ctx.fillText(`${task.id}，${task.group || task.category}`, labelX, labelY, maxWidth);
   ctx.font = `13px ${uiFont}`;
-  ctx.fillStyle = "rgba(241,232,216,.78)";
+  ctx.fillStyle = canvasColor("canvas-secondary");
   const duration = measured(result.seconds) ? seconds(result.seconds) : "耗时尚未测量";
   const state = states[result.status] ?? states.unknown;
   const summary = result.status === "unknown" && !measured(result.seconds) ? state : `${state}，${duration}`;

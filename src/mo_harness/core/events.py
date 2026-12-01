@@ -24,6 +24,8 @@ class Event:
 @dataclass
 class TurnStarted(Event):
     prompt: str
+    # Web 对话用同一事件向所有窗口交付图片；终端与旧调用默认无附件。
+    images: tuple[str, ...] = ()
 
 
 @dataclass
@@ -156,6 +158,16 @@ class ModelRequestUpdated(Event):
     """一次模型请求的阶段指标，data 携带请求与尝试身份。"""
 
     data: dict[str, Any]
+
+
+@dataclass
+class HarnessStageUpdated(Event):
+    """后台阶段边界只携带计时身份和单调耗时，不携带请求正文。"""
+
+    stage: str
+    observation_id: str
+    finished: bool
+    duration_seconds: float | None = None
 
 @dataclass
 class TurnEnded(Event):

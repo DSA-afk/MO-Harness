@@ -9,15 +9,15 @@ export function drawConstruction(ctx, thing, progress) {
       for (let i = 0; i < 7; i++) {
         const x = Math.sin(i * 7.19) * (w * .46 + progress * w);
         const y = -4 - Math.abs(Math.cos(i * 2.3)) * (16 + progress * 44);
-        light(g, x, y, 5 + i % 3, "231,184,125", .59);
-        leaf(g, x, y, i % 2 ? 1.7 : 1.15, "#f4d7a1", x * .06);
+        light(g, x, y, 5 + i % 3, "lantern-glow", .59);
+        leaf(g, x, y, i % 2 ? 1.7 : 1.15, "lantern-highlight", x * .06);
       }
       return;
     }
     const height = 12 + progress * 39;
     g.save();
     g.globalAlpha *= Math.sin(Math.PI * progress) * .78;
-    const wood = "#ad8e74";
+    const wood = "wood-light";
     ink(g, p => {
       p.moveTo(-w, 2);
       p.quadraticCurveTo(-w + 1.7, -height * .52, -w + 3, -height);
@@ -33,7 +33,7 @@ export function drawConstruction(ctx, thing, progress) {
         const y = -height * i / 2;
         p.moveTo(-w - 1, y);
         p.quadraticCurveTo(-.4, y - 1.5, w + 2, y + 1);
-      }, null, "#c3a28b", 1.4);
+      }, null, "wood-pale", 1.4);
     }
     g.restore();
     g.save();
@@ -41,7 +41,7 @@ export function drawConstruction(ctx, thing, progress) {
     for (let i = 0; i < 7; i++) {
       const x = Math.sin(i * 7.19) * (w * .55 + progress * w);
       const y = -Math.abs(Math.cos(i * 2.3)) * (3 + progress * 18);
-      leaf(g, x, y, 1.5 + i % 3 * .65, "#c4a487", i % 2);
+      leaf(g, x, y, 1.5 + i % 3 * .65, "wood-pale", i % 2);
     }
     g.restore();
   });

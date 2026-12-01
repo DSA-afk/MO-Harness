@@ -1,6 +1,8 @@
 import { hideMenu } from "./composer.js";
 import { $, el, outlineIcon } from "./dom.js";
 import { setFileTree } from "./files.js";
+import { requestFrame } from "./frame-scheduler.js";
+import { conversation } from "./session-state.js";
 
 /* 统一轻菜单：仅代理原 select/change 与展示动作，不添加后端命令。 */
 const choice = $("choice-popover");
@@ -14,6 +16,11 @@ choice.addEventListener("toggle", () => { if (!choice.matches(":popover-open") &
 function placeChoice() {
   if (!choiceAnchor || !choice.matches(":popover-open")) return;
   const r = choiceAnchor.getBoundingClientRect();
+  // 工作区切换或滚动离开视口后，菜单不能悬在别的控件上。
+  if (!choiceAnchor.getClientRects().length || choiceAnchor.closest("[inert]") || r.bottom <= 0 || r.top >= innerHeight) {
+    closeChoice(false);
+    return;
+  }
   // 先约束实际可用高度，再定位，长菜单不跨过触发器，始终允许再次点击收起。
   choice.style.maxHeight = Math.min(440, innerHeight - 24) + "px";
   const roomAbove = r.top - 20, roomBelow = innerHeight - r.bottom - 20;
@@ -23,7 +30,7 @@ function placeChoice() {
   choice.style.left = Math.max(12, Math.min(r.left, innerWidth - w - 12)) + "px";
   choice.style.top = Math.max(12, Math.min(above ? r.top - h - 8 : r.bottom + 8, innerHeight - h - 12)) + "px";
 }
-function openChoice(anchor, title, items) {
+function openChoice(anchor, title, items, empty = "暂无可用选项") {
   if (choice.matches(":popover-open") && choiceAnchor === anchor) { closeChoice(); return; }
   closeWorkspaceMenu(false); closeChoice(false); closeUsage(false); hideMenu();
   choiceAnchor = anchor; choice.replaceChildren();
@@ -43,7 +50,7 @@ function openChoice(anchor, title, items) {
       const check = outlineIcon("m5 12 4 4L19 6"); check.classList.add("check"); check.style.visibility = item.checked ? "visible" : "hidden"; b.append(check);
       b.onclick = () => { closeChoice(); item.action(); }; list.append(b);
     });
-    if (!list.children.length) list.append(el("div", "choice-empty", "没有匹配的模型"));
+    if (!list.children.length) list.append(el("div", "choice-empty", empty));
     placeChoice();
   };
   draw();
@@ -62,13 +69,19 @@ choice.addEventListener("keydown", (e) => {
   e.preventDefault(); buttons[i].focus(); buttons[i].scrollIntoView({ block: "nearest" });
 });
 window.addEventListener("resize", placeChoice);
+document.addEventListener("scroll", event => {
+  if (choice.matches(":popover-open") && event.target.contains(choiceAnchor)) requestFrame(placeChoice);
+}, { capture: true, passive: true });
 
 $("close-usage").replaceChildren(outlineIcon("m6 6 12 12M18 6 6 18"));
 const permissionIcons = { default: "M12 3 20 6v6c0 5-8 9-8 9s-8-4-8-9V6z", acceptEdits: "m4 16 11-11 4 4L8 20H4zm9-9 4 4", bypassPermissions: "m13 2-9 12h7l-1 8 10-12h-7z", plan: "M5 4h14v16H5zM9 8h6M9 12h6M9 16h3" };
 const permissionDetails = { default: "", acceptEdits: "自动接受文件编辑，其他操作按规则确认", bypassPermissions: "跳过常规权限确认，请谨慎使用", plan: "" };
 function syncSelectors() {
   for (const id of ["model", "mode"]) {
-    const select = $(id), b = $(id + "-trigger"), value = select.selectedOptions[0]?.textContent || "等待连接";
+    const select = $(id), b = $(id + "-trigger");
+    const fallback = id === "model" && conversation.snapshot
+      ? conversation.snapshot.model || "暂无免费模型" : "等待连接";
+    const value = select.selectedOptions[0]?.textContent || fallback;
     b.querySelector(".picker-value").textContent = value; b.title = value;
     b.setAttribute("aria-label", (id === "model" ? "模型：" : "权限：") + value);
   }
@@ -78,7 +91,7 @@ for (const id of ["model", "mode"]) {
   b.onclick = () => openChoice(b, id === "model" ? "选择模型" : "权限模式", [...select.options].map((o) => ({
     label: o.textContent, checked: o.selected, icon: id === "mode" ? permissionIcons[o.value] : "", detail: id === "mode" ? permissionDetails[o.value] : "", danger: o.value === "bypassPermissions",
     action: () => { if (select.value !== o.value) { select.value = o.value; select.dispatchEvent(new Event("change", { bubbles: true })); } syncSelectors(); }
-  })));
+  })), id === "model" ? "暂无可用模型" : "暂无可用权限模式");
   new MutationObserver(syncSelectors).observe(select, { childList: true, subtree: true, attributes: true });
 }
 syncSelectors();
@@ -166,7 +179,7 @@ function toggleWorkspaceMenu() {
 $("nav-settings").onclick = toggleWorkspaceMenu;
 $("close-workspace-menu").onclick = () => closeWorkspaceMenu();
 $("workspace-popover").addEventListener("keydown", (e) => e.stopPropagation());
-$("workspace-popover").addEventListener("focusout", () => requestAnimationFrame(() => {
+$("workspace-popover").addEventListener("focusout", () => requestFrame(() => {
   if (!$("workspace-popover").contains(document.activeElement) && !$("nav-settings").contains(document.activeElement)) closeWorkspaceMenu(false);
 }));
 $("session-facts").addEventListener("toggle", placeWorkspaceMenu);

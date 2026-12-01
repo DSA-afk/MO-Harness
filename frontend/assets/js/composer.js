@@ -1,15 +1,25 @@
+import { token } from "./access.js";
 import { answer, visibleApproval } from "./approvals.js";
 import { composerState, submitGoal } from "./background.js";
-import { add, atBottom, note } from "./chat.js";
+import { add, atBottom } from "./chat.js";
+import { addChatImages, clearImageDraft, imageDraft, renderImageDraft, setImageDraftError } from "./chat-images.js";
 import { closeChild, selectedChild } from "./children.js";
-import { send, ws } from "./connection.js";
+import { reconnecting, send, ws } from "./connection.js";
 import { $, el } from "./dom.js";
 import { turnCount } from "./events.js";
 import { openChoice } from "./menus.js";
 import { syncModelSettings } from "./model-settings.js";
 import { workspace } from "./navigation.js";
-import { DRAFT_SESSION, approvals, composerDrafts, conversation, responseStates } from "./session-state.js";
+import { DRAFT_SESSION, approvals, composerDrafts, conversation, responseStates, sessionStates } from "./session-state.js";
 import { closeTab, nameFromQuestion, newTab, restoreComposer, switchTo } from "./sessions.js";
+
+// 图片请求以服务端接收回执为界，错误和未确认的断线都保留本会话草稿。
+const imageSubmissions = new Map();
+
+function supportsChatImages(id) {
+  const snapshot = conversation.snapshot?.tab === id ? conversation.snapshot : sessionStates.get(id);
+  return snapshot?.image_prompt === true;
+}
 
 // 发送即反馈，确认执行后等待首个真实内容；状态与助手正文使用同一阅读轴。
 function renderResponseStatus() {
@@ -27,17 +37,48 @@ function renderResponseStatus() {
   }
   syncSubmit();
 }
-function sendUserPrompt(text, id = conversation.id) {
-  if (!send({ type: "prompt", tab: id, text })) return false;
-  responseStates.set(id, { phase: "sending", command: text.startsWith("/") ? text : "" });
+function sendUserPrompt(text, id = conversation.id, submission = null) {
+  const message = { type: "prompt", tab: id, text };
+  if (submission) {
+    if (!id || id === DRAFT_SESSION || !supportsChatImages(id)) return false;
+    message.images = submission.images.map(file => file.dataUrl);
+    message.request_id = crypto.randomUUID();
+  }
+  if (!send(message)) return false;
+  if (submission) {
+    imageSubmissions.set(id, { ...submission, requestId: message.request_id });
+    setImageDraftError(id, "");
+  }
+  responseStates.set(id, { phase: "sending", command: !submission && text.startsWith("/") ? text : "" });
   if (id === conversation.id) renderResponseStatus(); return true;
 }
+function disconnectImageSubmissions() {
+  // 连接中断时服务端可能已经收到，重连后先核对对话，再由用户决定是否重发。
+  for (const id of imageSubmissions.keys()) setImageDraftError(id, "发送结果未确认。请先查看对话，再决定是否重发。");
+  imageSubmissions.clear();
+}
 function requestStop() {
+  if (chatUnavailable()) return;
   if (send({ type: "cancel" })) { responseStates.set(conversation.id, { phase: "stopping" }); renderResponseStatus(); }
 }
 // 后台会话也同步等待状态，但只渲染当前会话；设置回执不能清除另一个正在等待的首问。
 function trackResponseEvent(e) {
   const id = e.tab || conversation.id, status = responseStates.get(id);
+  const imageSubmission = imageSubmissions.get(id);
+  if (e.type === "PromptAccepted" && imageSubmission && imageSubmission.requestId === e.request_id) {
+    imageSubmissions.delete(id);
+    if (imageDraft(id).files === imageSubmission.images) {
+      clearImageDraft(id);
+      if (composerDrafts.get(id) === imageSubmission.rawText) composerDrafts.delete(id);
+      if (id === conversation.id && workspace !== "tasks" && input.value === imageSubmission.rawText) restoreComposer("");
+    }
+  } else if (e.type === "Notice" && e.code === "prompt_rejected" && imageSubmission && imageSubmission.requestId === e.request_id) {
+    imageSubmissions.delete(id);
+    if (id !== conversation.id || workspace !== "chat") setImageDraftError(id, e.text);
+  } else if (e.type === "TabClosed") {
+    imageSubmissions.delete(id);
+    clearImageDraft(id);
+  }
   if (e.type === "TurnStarted") responseStates.set(id, { phase: "waiting" });
   else if (["TurnEnded", "TabClosed", "HookBlocked"].includes(e.type)) responseStates.delete(id);
   else if ((["TextDelta", "ReasoningDelta"].includes(e.type) && e.text) || ["ToolStarted", "ApprovalRequest"].includes(e.type)) {
@@ -45,10 +86,7 @@ function trackResponseEvent(e) {
   } else if (e.type === "CommandOutput" && status?.command === e.command) responseStates.delete(id);
   // /open 直接返回文件内容，没有 CommandOutput 或 TurnEnded。
   else if (e.type === "FileContent" && /^\/open\s+\S/.test(status?.command || "")) responseStates.delete(id);
-  else if (e.type === "Notice" && ["error", "warn", "block"].includes(e.level)) {
-    if (e.tab) responseStates.delete(id);
-    else if (conversation.pendingCreation && /max_tabs|目录不存在/.test(e.text)) responseStates.delete(DRAFT_SESSION);
-  }
+  else if (e.tab && e.type === "Notice" && ["error", "warn", "block"].includes(e.level)) responseStates.delete(id);
 }
 
 /* ---------------- 输入区：斜杠菜单、Enter 发送和快捷键 ---------------- */
@@ -61,6 +99,25 @@ const SLASH = [["plan", "编写或查看计划"], ["tasks", "任务列表"], ["a
   ["commands", "自定义命令列表"], ["clear", "清空对话历史"], ["help", "命令帮助"]];
 const input = $("input"), menu = $("menu"); let sel = 0, shown = [];
 const sendButton = $("form").querySelector(".send-button");
+const addImageButton = $("add-chat-images"), imagePicker = $("chat-image-picker");
+let pickerTab = "";
+
+addImageButton.onclick = () => {
+  pickerTab = conversation.id;
+  imagePicker.click();
+};
+imagePicker.onchange = () => {
+  const files = Array.from(imagePicker.files), tab = pickerTab;
+  imagePicker.value = ""; pickerTab = "";
+  if (tab === conversation.id && workspace === "chat" && !addImageButton.disabled) addChatImages(tab, files, drawMenu);
+};
+input.addEventListener("paste", event => {
+  if (workspace !== "chat" || addImageButton.disabled) return;
+  const files = Array.from(event.clipboardData?.files ?? []);
+  if (!files.length) return; // 普通文字粘贴保留浏览器原有行为。
+  event.preventDefault();
+  addChatImages(conversation.id, files, drawMenu);
+});
 // 重试只能提交冻结的原文。暂存用户正在编辑的文字，离开重试时还给同一输入框。
 let draftBeforeRetry = null;
 function sharedDraft() {
@@ -75,10 +132,23 @@ $("command-trigger").onclick = () => openChoice($("command-trigger"), "选择命
     input.setSelectionRange(input.value.length, input.value.length);
   }
 })));
+// 连接和当前会话快照分别确认。切换过程中仍可编辑草稿，等新快照到达再发送。
+function chatUnavailable() {
+  if (!token) return "缺少访问凭证，请从工作台启动地址重新打开。";
+  if (ws?.readyState !== WebSocket.OPEN) return reconnecting ? "连接已断开，正在重连。可以继续编辑草稿。" : "正在连接工作台…";
+  if (!conversation.id || conversation.snapshot?.tab !== conversation.id) return "正在加载会话…";
+  return "";
+}
+
 // 空输入使用明确的不可发送状态；命令补全与手动输入共用同一次同步。
 function syncSubmit() {
   const creating = conversation.id === DRAFT_SESSION && !!conversation.pendingCreation;
   const task = workspace === "tasks" ? composerState() : null;
+  const sessionProblem = task ? "" : chatUnavailable();
+  const missingDraftModel = !task && conversation.id === DRAFT_SESSION && !conversation.draft?.model;
+  const unavailable = sessionProblem || (missingDraftModel ? "请选择可用模型后发送。" : "");
+  const draft = imageDraft(conversation.id);
+  const imagesSupported = supportsChatImages(conversation.id);
   if (task?.retry) {
     draftBeforeRetry ??= input.value;
     input.value = task.goal;
@@ -89,8 +159,13 @@ function syncSubmit() {
   const waiting = task ? !task.editable && !task.canSubmit && !task.detail : creating || conversation.busy || responseStates.has(conversation.id);
   $("form").hidden = !!task?.detail;
   input.readOnly = task ? !task.editable : creating;
-  input.placeholder = task ? "描述要在后台完成的任务…" : "描述目标，或输入 / 查看命令";
+  input.placeholder = task ? "描述要在后台完成的任务…" : draft.files.length ? "输入关于图片的问题（可选）" : "描述目标，或输入 / 查看命令";
   input.setAttribute("aria-label", task ? "任务描述" : "输入消息");
+  const availability = $("composer-availability");
+  availability.hidden = !unavailable;
+  if (availability.textContent !== unavailable) availability.textContent = unavailable;
+  if (unavailable) input.setAttribute("aria-describedby", availability.id);
+  else input.removeAttribute("aria-describedby");
   // 只有对话使用命令补全；任务正文（包括斜杠）通过后台 HTTP 接口原样登记。
   if (task) {
     input.removeAttribute("role");
@@ -105,13 +180,21 @@ function syncSubmit() {
   const label = task ? task.retry ? "重试原提交" : "提交任务" : "发送消息";
   sendButton.setAttribute("aria-label", label);
   sendButton.title = label + "（Enter）";
-  sendButton.disabled = !input.value.trim() || (task ? !task.canSubmit : waiting);
+  sendButton.disabled = task ? !input.value.trim() || !task.canSubmit
+    : (!input.value.trim() && !draft.files.length) || waiting || !!unavailable || draft.reading
+      || (draft.files.length > 0 && !imagesSupported);
+  const showImages = workspace === "chat";
+  const canEditImages = showImages && !sessionProblem && !waiting && !draft.reading;
+  addImageButton.dataset.tooltip = conversation.snapshot?.tab === conversation.id && !imagesSupported
+    ? "重新启动工作台以启用图片输入" : "添加图片（最多 4 张，共 5 MiB）";
+  renderImageDraft(conversation.id, showImages, canEditImages, imagesSupported, drawMenu);
   $("form").setAttribute("aria-busy", String(waiting));
   $("entry-task").disabled = creating;
-  $("model-trigger").disabled = creating; $("mode-trigger").disabled = creating;
+  $("model-trigger").disabled = !!sessionProblem || creating || !$("model").options.length; $("mode-trigger").disabled = !!sessionProblem || creating;
+  $("stop").disabled = !!sessionProblem;
   $("model-settings-trigger").disabled = !conversation.snapshot || creating;
   syncModelSettings();
-  $("command-trigger").disabled = creating;
+  $("command-trigger").disabled = creating || (!task && (draft.files.length > 0 || draft.reading));
 }
 $("background-run").addEventListener("composerstatechange", () => {
   if (workspace === "tasks") syncSubmit();
@@ -119,13 +202,13 @@ $("background-run").addEventListener("composerstatechange", () => {
 
 function placeCommandMenu() {
   if (menu.hidden) return;
-  const r = $("form").querySelector(".field").getBoundingClientRect(), above = r.top - 12, below = innerHeight - r.bottom - 12;
+  const r = $("form").querySelector(".field").getBoundingClientRect(), above = r.top - 20, below = innerHeight - r.bottom - 20;
   const openBelow = above < 200 && below > above;
   // fixed 菜单脱离工作区滚动裁切；位置以实际输入容器为锚点。
   menu.style.width = Math.min(360, r.width, innerWidth - 24) + "px";
   menu.style.left = Math.max(12, Math.min(r.left, innerWidth - menu.offsetWidth - 12)) + "px";
   menu.style.bottom = "auto";
-  menu.style.maxHeight = Math.min(innerWidth <= 720 ? 220 : 244, Math.max(80, openBelow ? below : above)) + "px";
+  menu.style.maxHeight = Math.max(0, Math.min(innerWidth <= 720 ? 220 : 244, openBelow ? below : above)) + "px";
   menu.style.top = Math.max(12, openBelow ? r.bottom + 8 : r.top - menu.offsetHeight - 8) + "px";
 }
 window.addEventListener("resize", placeCommandMenu);
@@ -133,6 +216,7 @@ window.addEventListener("resize", placeCommandMenu);
 function drawMenu() {
   if (workspace === "tasks") { hideMenu(); syncSubmit(); return; }
   syncSubmit();
+  if (imageDraft(conversation.id).files.length) { hideMenu(); return; }
   const v = input.value; if (!v.startsWith("/") || /\s/.test(v)) { hideMenu(); return; }
   const q = v.slice(1).toLowerCase(); shown = SLASH.filter(([c]) => c.startsWith(q)); sel = Math.min(sel, Math.max(0, shown.length - 1));
   menu.hidden = !shown.length; input.setAttribute("aria-expanded", String(!!shown.length));
@@ -141,13 +225,19 @@ function drawMenu() {
   shown.forEach(([c, d], i) => {
     const row = el("div", i === sel ? "sel" : ""); row.id = "command-option-" + i; row.setAttribute("role", "option"); row.setAttribute("aria-selected", String(i === sel));
     row.append(el("b", null, "/" + c), el("span", null, d));
-    row.onmousedown = (ev) => { ev.preventDefault(); input.value = "/" + c + " "; drawMenu(); input.focus(); }; menu.append(row);
+    row.onmousedown = (ev) => { ev.preventDefault(); input.value = "/" + c + " "; input.dispatchEvent(new Event("input", { bubbles: true })); input.focus(); }; menu.append(row);
   });
   input.setAttribute("aria-activedescendant", "command-option-" + sel);
-  placeCommandMenu(); menu.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+  placeCommandMenu();
+  // 只滚动候选列表，避免方向键浏览命令时移动对话阅读区。
+  const selected = menu.children[sel];
+  if (selected.offsetTop < menu.scrollTop) menu.scrollTop = selected.offsetTop;
+  else if (selected.offsetTop + selected.offsetHeight > menu.scrollTop + menu.clientHeight) {
+    menu.scrollTop = selected.offsetTop + selected.offsetHeight - menu.clientHeight;
+  }
 }
 function hideMenu() { menu.hidden = true; input.setAttribute("aria-expanded", "false"); input.removeAttribute("aria-activedescendant"); }
-// 提交时 trim 输入，非空才发送 prompt，然后清空输入框；不在浏览器调用模型。
+// 对话可以发送文字、图片或两者。图片草稿等服务端接收再清空。
 $("form").addEventListener("submit", async (event) => {
   event.preventDefault();
   if (workspace === "tasks") {
@@ -163,16 +253,21 @@ $("form").addEventListener("submit", async (event) => {
     }
     return;
   }
-  const text = input.value.trim(); if (!text || conversation.busy || responseStates.has(conversation.id) || (conversation.id === DRAFT_SESSION && conversation.pendingCreation)) return;
-  if (!ws || ws.readyState !== 1) { note("warn", "尚未连接，问题已保留，请连接后发送。"); return; }
+  const rawText = input.value, text = rawText.trim(), draft = imageDraft(conversation.id);
+  if ((!text && !draft.files.length) || draft.reading || conversation.busy || responseStates.has(conversation.id) || (conversation.id === DRAFT_SESSION && conversation.pendingCreation)) return;
+  // 旧工作台服务可以热更新前端，但未声明图片能力前不能把图片当纯文本请求发出。
+  if (draft.files.length && !supportsChatImages(conversation.id)) return;
+  if (chatUnavailable()) { syncSubmit(); return; }
+  const submission = draft.files.length ? { rawText, images: draft.files } : null;
   if (conversation.id === DRAFT_SESSION) {
-    conversation.pendingCreation = { text, mode: conversation.draft.mode, target: "" };
+    if (!conversation.draft?.model) return;
+    conversation.pendingCreation = { text, submission, mode: conversation.draft.mode, target: "" };
     responseStates.set(DRAFT_SESSION, { phase: "creating" }); renderResponseStatus();
-    composerDrafts.set(DRAFT_SESSION, text); syncSubmit(); hideMenu();
+    composerDrafts.set(DRAFT_SESSION, submission ? rawText : text); syncSubmit(); hideMenu();
     send({ type: "tab_new", model: conversation.draft.model, cwd: conversation.draft.cwd }); return;
   }
-  if (conversation.snapshot?.tab === conversation.id && !conversation.busy && turnCount === 0 && /^会话 \d+$/.test(conversation.snapshot.label)) nameFromQuestion(conversation.id, text);
-  if (sendUserPrompt(text)) { composerDrafts.delete(conversation.id); restoreComposer(""); }
+  if (conversation.snapshot?.tab === conversation.id && !conversation.busy && turnCount === 0 && /^会话 \d+$/.test(conversation.snapshot.label)) nameFromQuestion(conversation.id, text || "图片对话");
+  if (sendUserPrompt(text, conversation.id, submission) && !submission) { composerDrafts.delete(conversation.id); restoreComposer(""); }
 });
 // 菜单优先处理方向键、Tab 和 Esc；Enter 发送，Shift+Enter 换行，输入法组合期间不提交。
 input.addEventListener("keydown", (event) => {
@@ -185,14 +280,16 @@ input.addEventListener("keydown", (event) => {
     $("form").requestSubmit();
   }
 });
-input.addEventListener("input", () => { sel = 0; drawMenu(); input.style.height = "auto"; input.style.height = Math.min(180, input.scrollHeight) + "px"; });
+input.addEventListener("input", () => { input.style.height = "auto"; input.style.height = Math.min(180, input.scrollHeight) + "px"; sel = 0; drawMenu(); });
 // 停止发 cancel；模型和模式选择复用 prompt 中的终端命令语义。
 $("stop").addEventListener("click", requestStop);
 $("model").addEventListener("change", (event) => {
+  if (chatUnavailable()) return;
   if (conversation.id === DRAFT_SESSION) { conversation.draft.model = event.target.value; conversation.snapshot.model = event.target.value; }
   else send({ type: "prompt", text: "/model " + event.target.value });
 });
 $("mode").addEventListener("change", (event) => {
+  if (chatUnavailable()) return;
   if (conversation.id === DRAFT_SESSION) { conversation.draft.mode = event.target.value; conversation.snapshot.mode = event.target.value; }
   else send({ type: "prompt", text: "/mode " + event.target.value });
 });
@@ -216,5 +313,5 @@ document.addEventListener("keydown", (event) => {
 });
 
 export {
-  hideMenu, input, renderResponseStatus, sendUserPrompt, sharedDraft, syncSubmit, trackResponseEvent,
+  disconnectImageSubmissions, hideMenu, input, renderResponseStatus, sendUserPrompt, sharedDraft, syncSubmit, trackResponseEvent,
 };

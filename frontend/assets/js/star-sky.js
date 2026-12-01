@@ -4,13 +4,15 @@ import { createCamera } from "./camera.js";
 import { createVillageScene } from "./village-scene.js";
 import { switchThreshold } from "./village-model.js";
 import { hash } from "./village-layout.js";
+import { cancelFrame, requestFrame } from "./frame-scheduler.js";
+import { canvasAlpha, canvasColor, canvasTheme, onCanvasTheme } from "./theme-tokens.js";
 
 const tau = Math.PI * 2;
 const desktopCenters = [[.2, .28], [.66, .24], [.3, .56], [.72, .52]];
 const mobileCenters = [[.3, .2], [.7, .3], [.3, .5], [.7, .62]];
 const uiFont = '"Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif';
 const missing = { status: "unknown", seconds: null };
-const emptyCounts = { passed: 0, failed: 0, setup_error: 0, unknown: 0 };
+const emptyCounts = { passed: 0, failed: 0, setup_error: 0, unknown: 0, running: 0, completed: 0, review: 0 };
 const stateOf = (result) => Object.hasOwn(emptyCounts, result?.status) ? result.status : "unknown";
 
 const h = (n) => {
@@ -48,7 +50,7 @@ function blob(ctx, x, y, radius, amplitude, time, phase) {
 function drawStar(ctx, glow, star, time, motion, dense) {
   const { x, y, phase, state } = star;
   if (state === "unknown") {
-    ctx.fillStyle = "rgba(241,232,216,.35)";
+    ctx.fillStyle = canvasAlpha("star", .42);
     const flecks = dense ? 6 : 9;
     for (let i = 0; i < flecks; i += 1) {
       const angle = i / flecks * tau + phase;
@@ -59,10 +61,15 @@ function drawStar(ctx, glow, star, time, motion, dense) {
     }
   } else if (state === "passed") {
     const breath = motion ? .88 + .12 * Math.sin(time * 1.2 + phase) : 1;
-    glow(x, y, 24, "244,226,190", .42 * breath);
-    glow(x, y, 7, "255,248,232", .95);
+    const dark = canvasTheme() === "dark";
+    glow(x, y, 24, "star-passed", (dark ? .42 : .16) * breath);
+    if (dark) glow(x, y, 7, "star-core", .95);
+    ctx.fillStyle = canvasColor("star-core");
+    ctx.beginPath();
+    ctx.arc(x, y, 1.5, 0, tau);
+    ctx.fill();
     ctx.lineCap = "round";
-    ctx.strokeStyle = "rgba(255,240,210," + .5 * breath + ")";
+    ctx.strokeStyle = canvasAlpha("star-passed", .64 * breath);
     ctx.lineWidth = .9;
     const rays = dense ? 3 : 5;
     ctx.beginPath();
@@ -75,24 +82,44 @@ function drawStar(ctx, glow, star, time, motion, dense) {
     }
     ctx.stroke();
   } else if (state === "failed") {
-    glow(x, y, 26, "224,101,79", motion ? .36 + .08 * noise(time + phase) : .4);
+    glow(x, y, 26, "star-failed", motion ? .32 + .08 * noise(time + phase) : .36);
     blob(ctx, x, y, 4.6, 3, 0, phase);
-    ctx.fillStyle = "#e0654f";
+    ctx.fillStyle = canvasColor("star-failed");
     ctx.fill();
     // 上浮的红色余烬是失败形态的一部分。静止时保留形状，涟漪仅在状态变化时播放。
     for (let i = 0; i < 2; i += 1) {
       const angle = i * 1.8 + phase;
-      ctx.fillStyle = i === 0 ? "rgba(255,150,110,.55)" : "rgba(255,150,110,.3)";
+      ctx.fillStyle = canvasAlpha("star-ember", i === 0 ? .55 : .3);
       ctx.beginPath();
       ctx.ellipse(x + Math.cos(angle) * 4, y - 7 - i * 5, 1.3 - i * .3, .65, angle, 0, tau);
       ctx.fill();
     }
+  } else if (state === "running" || state === "completed" || state === "review") {
+    // 单题运行的执行结局独立于质量评分。运行、完成和需核对各有可辨认的轮廓。
+    const token = `star-${state}`;
+    const breath = state === "running" && motion ? .62 + .24 * Math.sin(time * 2 + phase) : .82;
+    glow(x, y, state === "completed" ? 21 : 17, token, .24 * breath);
+    ctx.strokeStyle = canvasColor(token);
+    ctx.fillStyle = canvasAlpha(token, breath);
+    ctx.lineWidth = 1.35;
+    ctx.beginPath();
+    if (state === "review") {
+      ctx.moveTo(x, y - 7); ctx.lineTo(x + 6, y + 4); ctx.lineTo(x - 6, y + 4); ctx.closePath();
+    } else if (state === "running") {
+      ctx.arc(x, y, 5.5, 0, tau);
+    } else {
+      ctx.moveTo(x, y - 8); ctx.lineTo(x + 2.4, y - 2.4); ctx.lineTo(x + 8, y);
+      ctx.lineTo(x + 2.4, y + 2.4); ctx.lineTo(x, y + 8); ctx.lineTo(x - 2.4, y + 2.4);
+      ctx.lineTo(x - 8, y); ctx.lineTo(x - 2.4, y - 2.4); ctx.closePath();
+      ctx.fill();
+    }
+    ctx.stroke();
   } else {
-    glow(x, y, 16, "125,140,168", .2);
+    glow(x, y, 16, "star-setup", .2);
     blob(ctx, x, y, 4.2, 2, 0, phase);
-    ctx.fillStyle = "rgba(125,140,168,.6)";
+    ctx.fillStyle = canvasAlpha("star-setup", .6);
     ctx.fill();
-    ctx.strokeStyle = "rgba(125,140,168,.55)";
+    ctx.strokeStyle = canvasAlpha("star-setup", .55);
     ctx.lineWidth = 1;
     ctx.lineCap = "round";
     ctx.beginPath();
@@ -110,8 +137,8 @@ function drawStar(ctx, glow, star, time, motion, dense) {
 function drawChange(ctx, glow, star, now) {
   if (!star.change) return;
   const elapsed = now - star.change.at;
-  const nova = star.change.state === "passed";
-  const color = nova ? "255,244,220" : "224,101,79";
+  const nova = star.change.state !== "failed";
+  const color = nova ? "star-completed" : "star-failed";
   const offsets = nova ? [0] : [0, 260];
   if (elapsed >= (nova ? 600 : 900)) {
     star.change = null;
@@ -120,7 +147,7 @@ function drawChange(ctx, glow, star, now) {
   for (const delay of offsets) {
     const progress = (elapsed - delay) / 600;
     if (progress < 0 || progress >= 1) continue;
-    ctx.strokeStyle = "rgba(" + color + "," + (1 - progress) + ")";
+    ctx.strokeStyle = canvasAlpha(color, 1 - progress);
     ctx.lineWidth = 1.5;
     const drift = delay ? 3.5 : 1.6;
     blob(ctx, star.x + Math.cos(star.phase + delay) * drift, star.y + Math.sin(star.phase + delay) * drift,
@@ -133,9 +160,9 @@ function drawChange(ctx, glow, star, now) {
 function drawConstellations(ctx, groups, width) {
   ctx.lineWidth = 1.28;
   ctx.lineCap = "round";
-  ctx.strokeStyle = "rgba(241,228,203,.42)";
+  ctx.strokeStyle = canvasAlpha("constellation", .42);
   ctx.setLineDash([2.2, 4.7]);
-  ctx.fillStyle = "rgba(241,232,216,.55)";
+  ctx.fillStyle = canvasColor("canvas-secondary");
   ctx.font = (width < 700 ? 12 : 13) + "px " + uiFont;
   ctx.textAlign = "center";
   if ("letterSpacing" in ctx) ctx.letterSpacing = width < 700 ? "1px" : "3px";
@@ -182,7 +209,7 @@ function constellationData(tasks) {
   });
 }
 
-export function createStarSky(canvas, { onFrame, onSelection, onGroundHover, onGroundItems } = {}) {
+export function createStarSky(canvas, { onFrame, onSelection, onActivate, onGroundHover, onGroundItems } = {}) {
   const ctx = canvas.getContext("2d");
   const media = window.matchMedia("(prefers-reduced-motion: reduce)");
   const listeners = new AbortController();
@@ -190,14 +217,14 @@ export function createStarSky(canvas, { onFrame, onSelection, onGroundHover, onG
   const tones = new Map();
   const camera = createCamera();
   const village = createVillageScene(camera);
-  let active = false, raf = 0, width = 0, height = 0, ratio = 1, previousFrame = 0;
+  let active = false, width = 0, height = 0, ratio = 1, previousFrame = 0;
   let progress = 0, counts = { ...emptyCounts }, fromLabel = "", toLabel = "", background;
   let groups = [], stars = [], hovered = null, pinned = null, expanded = null, fade = 0;
-  let lastSelection = null, lastResult = null, lastPinned = false, lastFrame = "";
+  let lastSelection = null, lastResult = null, lastHovered = null, lastPinned = false, lastFrame = "";
   let staticLayer = null, layerDirty = true, layerOpen = -1;
   let starIndex = new Map(), view = camera.step(0, false);
   let pointer = null, gesture = null, over = null, entryTimer = 0, dragged = false, canEnter = false;
-  let compare = false;
+  let compare = false, highlighted = null;
   const stratum = [0, 0, 0, 0];
 
   function glow(x, y, radius, tint, alpha, target = ctx) {
@@ -206,8 +233,8 @@ export function createStarSky(canvas, { onFrame, onSelection, onGroundHover, onG
       stamp.width = stamp.height = 96;
       const pen = stamp.getContext("2d");
       const gradient = pen.createRadialGradient(48, 48, 0, 48, 48, 48);
-      gradient.addColorStop(0, "rgb(" + tint + ")");
-      gradient.addColorStop(1, "rgba(" + tint + ",0)");
+      gradient.addColorStop(0, canvasColor(tint));
+      gradient.addColorStop(1, canvasAlpha(tint, 0));
       pen.fillStyle = gradient;
       pen.fillRect(0, 0, 96, 96);
       tones.set(tint, stamp);
@@ -242,9 +269,23 @@ export function createStarSky(canvas, { onFrame, onSelection, onGroundHover, onG
     }
   }
 
-  function schedule() {
-    if (active && !document.hidden && !raf && width && height) raf = requestAnimationFrame(draw);
+  function schedule() { if (active && width && height) requestFrame(draw); }
+
+  function recolor() {
+    tones.clear();
+    layerDirty = true;
+    village.updateTheme();
+    if (!width || !height) return;
+    const dark = canvasTheme() === "dark";
+    background = dark
+      ? ctx.createRadialGradient(width * .5, height * .3, 0, width * .5, height * .3, Math.max(width, height) * .8)
+      : ctx.createLinearGradient(0, 0, 0, height);
+    background.addColorStop(0, canvasColor("sky-top"));
+    background.addColorStop(1, canvasColor("sky-bottom"));
+    // 切换主题时减少动画模式和缓存的大题集同样重画一次。
+    schedule();
   }
+  const stopTheme = onCanvasTheme(recolor);
 
   function resize() {
     const rect = canvas.getBoundingClientRect();
@@ -258,11 +299,7 @@ export function createStarSky(canvas, { onFrame, onSelection, onGroundHover, onG
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
     camera.resize(width, height);
     village.resize(width, height, ratio);
-    background = ctx.createRadialGradient(width * .5, height * .3, 0,
-      width * .5, height * .3, Math.max(width, height) * .8);
-    background.addColorStop(0, "#1a2030");
-    background.addColorStop(1, "#0b0d13");
-    layerDirty = true;
+    recolor();
     layout();
     schedule();
   }
@@ -306,7 +343,6 @@ export function createStarSky(canvas, { onFrame, onSelection, onGroundHover, onG
   }
 
   function draw(now) {
-    raf = 0;
     if (!active || document.hidden) return;
     const motion = !media.matches;
     const dense = stars.length >= 50;
@@ -324,13 +360,13 @@ export function createStarSky(canvas, { onFrame, onSelection, onGroundHover, onG
     const horizon = village.skyline(width * .5, view);
     if (view.open > .012) {
       const haze = ctx.createLinearGradient(0, horizon - height * .18, 0, horizon + height * .045);
-      haze.addColorStop(0, "rgba(128,114,150,0)");
-      haze.addColorStop(1, `rgba(129,113,150,${.25 * view.open})`);
+      haze.addColorStop(0, canvasAlpha("sky-haze", 0));
+      haze.addColorStop(1, canvasAlpha("sky-haze", .25 * view.open));
       ctx.fillStyle = haze;
       ctx.fillRect(0, horizon - height * .18, width, height * .26);
     }
     for (const [x, y, size, phase, alpha] of dust) {
-      ctx.fillStyle = "rgba(241,232,216," + alpha * (motion ? .84 + .08 * Math.sin(time * .8 + phase) : 1) + ")";
+      ctx.fillStyle = canvasAlpha("star", alpha * (motion ? .84 + .08 * Math.sin(time * .8 + phase) : 1));
       ctx.beginPath();
       ctx.ellipse((x * width + time * size * .45) % width, y * height * .85, size * .7, size * .52, phase, 0, tau);
       ctx.fill();
@@ -348,6 +384,14 @@ export function createStarSky(canvas, { onFrame, onSelection, onGroundHover, onG
       for (const star of stars) drawSkyStar(ctx, glow, star, time, motion, dense, view.open);
     }
     ctx.restore();
+    const marked = starIndex.get(highlighted) ?? pinned;
+    if (marked && !camera.inVillage) {
+      ctx.strokeStyle = canvasAlpha("star-completed", .8);
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.arc(marked.x, marked.y, 18, 0, tau);
+      ctx.stroke();
+    }
     if (motion) for (const star of stars) drawChange(ctx, glow, star, now);
     const selected = camera.inVillage ? null : pinned || hovered;
     if (selected && selected !== expanded) {
@@ -356,8 +400,15 @@ export function createStarSky(canvas, { onFrame, onSelection, onGroundHover, onG
     }
     fade += ((selected ? 1 : 0) - fade) * (motion ? .2 : 1);
     drawTrajectory(ctx, width, height, expanded, fade, time, motion, noise, glow);
-    if (view.open < .36) drawFailureStrata(ctx, width, height, counts, stratum, time, !motion, ridgeNoise);
     village.draw(ctx, view, now, motion);
+    if (view.open < .36) drawFailureStrata(ctx, width, height, counts, stratum, time, !motion, ridgeNoise);
+    if (view.open < .3) {
+      const lanternX = width * .58, lanternY = village.skyline(lanternX, view) - 2;
+      const near = pointer && Math.abs(pointer.y - groundTop(pointer)) < height * .10;
+      const strength = (near ? .56 : .28) * (1 - view.open / .3);
+      glow(lanternX, lanternY, near ? 38 : 25, "lantern-glow", strength);
+      glow(lanternX, lanternY, 5, "lantern", strength);
+    }
     const ground = camera.inVillage && view.open > .54 && !gesture?.dragging;
     over = ground ? village.hit(pointer) : null;
     if (ground) village.showHighlight(ctx, over, starIndex);
@@ -371,7 +422,7 @@ export function createStarSky(canvas, { onFrame, onSelection, onGroundHover, onG
   function drawPanEdges() {
     if (!camera.maxPan) return;
     ctx.save();
-    ctx.strokeStyle = "rgba(241,225,200,.7)";
+    ctx.strokeStyle = canvasAlpha("canvas-text", .7);
     ctx.lineWidth = 1.3;
     const y = height * .70;
     for (const direction of [-1, 1]) {
@@ -387,14 +438,15 @@ export function createStarSky(canvas, { onFrame, onSelection, onGroundHover, onG
 
   function reportSelection() {
     const selected = pinned || hovered;
-    if (selected === lastSelection && selected?.result === lastResult && Boolean(pinned) === lastPinned) return;
+    if (selected === lastSelection && selected?.result === lastResult && hovered === lastHovered && Boolean(pinned) === lastPinned) return;
     lastSelection = selected;
     lastResult = selected?.result;
+    lastHovered = hovered;
     lastPinned = Boolean(pinned);
-    onSelection?.(selected ? { task: selected.task, result: selected.result, pinned: lastPinned } : null);
+    onSelection?.(selected ? { task: selected.task, result: selected.result, pinned: lastPinned, hovered: hovered?.task.id } : null);
   }
 
-  function updateResults(animate) {
+  function updateResults(animate, observation = false) {
     counts = { ...emptyCounts };
     const now = performance.now();
     for (const star of stars) {
@@ -405,8 +457,9 @@ export function createStarSky(canvas, { onFrame, onSelection, onGroundHover, onG
       counts[next] += 1;
       if (old === next) continue;
       layerDirty = true;
-      star.change = animate && compare && !media.matches &&
-        (next === "passed" || next === "failed") ? { state: next, at: now } : null;
+      const changedResult = observation ? old === "running" && (next === "completed" || next === "failed")
+        : compare && (next === "passed" || next === "failed");
+      star.change = animate && changedResult && !media.matches ? { state: next, at: now } : null;
     }
     const transitioning = progress > 0 && progress < 1 && fromLabel !== toLabel;
     const frame = JSON.stringify([counts, transitioning, fromLabel, toLabel]);
@@ -434,7 +487,7 @@ export function createStarSky(canvas, { onFrame, onSelection, onGroundHover, onG
   function select(id) {
     pinned = starIndex.get(id) ?? null;
     if (pinned) leaveVillage();
-    if (!pinned) hovered = null;
+    hovered = null;
     reportSelection();
     schedule();
   }
@@ -480,12 +533,16 @@ export function createStarSky(canvas, { onFrame, onSelection, onGroundHover, onG
     const point = position(event);
     if (gesture?.id === event.pointerId) {
       const dx = point.x - gesture.x, dy = point.y - gesture.y;
-      if (!gesture.dragging && camera.maxPan > 0 && Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy)) {
+      if (gesture.sky && !gesture.dragging && dy > 24 && dy > Math.abs(dx)) {
+        gesture.dragging = dragged = true;
+        canvas.setPointerCapture(event.pointerId);
+        enterVillage();
+      } else if (!gesture.sky && !gesture.dragging && camera.maxPan > 0 && Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy)) {
         gesture.dragging = true;
         dragged = true;
         canvas.setPointerCapture(event.pointerId);
       }
-      if (gesture.dragging) camera.setPan(gesture.pan - dx / width);
+      if (gesture.dragging && !gesture.sky) camera.setPan(gesture.pan - dx / width);
     }
     pointer = event.pointerType === "touch" ? null : point;
     canEnter = Boolean(pointer);
@@ -505,9 +562,11 @@ export function createStarSky(canvas, { onFrame, onSelection, onGroundHover, onG
     schedule();
   }, options);
   canvas.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
     dragged = false;
     const point = position(event);
-    if (camera.inVillage && point.y >= groundTop(point)) gesture = { id: event.pointerId, ...point, pan: camera.pan, dragging: false };
+    const sky = !camera.inVillage;
+    if (sky || point.y >= groundTop(point)) gesture = { id: event.pointerId, ...point, pan: camera.pan, dragging: false, sky };
   }, options);
   for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
     canvas.addEventListener(type, () => { gesture = null; schedule(); }, options);
@@ -527,10 +586,22 @@ export function createStarSky(canvas, { onFrame, onSelection, onGroundHover, onG
     }
     if (point.y >= groundTop(point)) { enterVillage(); return; }
     const target = hit(point, event.pointerType === "touch");
-    pinned = pinned === target ? null : target;
+    pinned = target;
     hovered = target;
     reportSelection();
+    if (target) onActivate?.(target.task);
     schedule();
+  }, options);
+  canvas.addEventListener("wheel", event => {
+    if (event.ctrlKey || camera.inVillage || event.deltaY <= 0) return;
+    event.preventDefault();
+    enterVillage();
+  }, { ...options, passive: false });
+  // 画布获得键盘焦点后，用回车切换视角，复用指针操作的相机流程。
+  canvas.addEventListener("keydown", event => {
+    if (event.key !== "Enter" || event.repeat) return;
+    if (camera.inVillage) leaveVillage();
+    else enterVillage();
   }, options);
   canvas.parentElement.addEventListener("keydown", (event) => {
     if (camera.inVillage && event.key === "Escape") leaveVillage();
@@ -543,8 +614,10 @@ export function createStarSky(canvas, { onFrame, onSelection, onGroundHover, onG
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
       cancelEntry();
-      cancelAnimationFrame(raf);
-      raf = 0;
+      previousFrame = 0;
+      pointer = hovered = over = gesture = null;
+      canEnter = false;
+      reportSelection();
     } else schedule();
   }, options);
   const observer = new ResizeObserver(resize);
@@ -557,8 +630,8 @@ export function createStarSky(canvas, { onFrame, onSelection, onGroundHover, onG
       pointer = hovered = over = null;
       gesture = null;
       leaveVillage();
-      cancelAnimationFrame(raf);
-      raf = 0;
+      previousFrame = 0;
+      cancelFrame(draw);
     } else {
       resize();
       schedule();
@@ -570,15 +643,18 @@ export function createStarSky(canvas, { onFrame, onSelection, onGroundHover, onG
       fromLabel = data.fromLabel;
       toLabel = data.toLabel;
       progress = 0;
+      const previous = starIndex;
       groups = constellationData(data.tasks);
       stars = groups.flatMap((group) => group.stars);
       starIndex = new Map(stars.map(star => [star.task.id, star]));
-      expanded = hovered = pinned = null;
+      if (data.animate) for (const star of stars) star.state = previous.get(star.task.id)?.state ?? "unknown";
+      pinned = pinned ? starIndex.get(pinned.task.id) ?? null : null;
+      hovered = expanded = null;
       fade = 0;
       layerDirty = true;
       stratum.fill(0);
       layout();
-      updateResults(false);
+      updateResults(Boolean(data.animate), true);
     },
     setVillage(data) {
       compare = data?.compare ?? false;
@@ -603,8 +679,10 @@ export function createStarSky(canvas, { onFrame, onSelection, onGroundHover, onG
     clearGroundFocus() { village.clearFocus(); schedule(); },
     setActive,
     select,
+    highlight(id) { highlighted = id; schedule(); },
     destroy() {
       setActive(false);
+      stopTheme();
       listeners.abort();
       observer.disconnect();
     },

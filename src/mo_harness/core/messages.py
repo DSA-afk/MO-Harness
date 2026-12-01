@@ -5,7 +5,7 @@
 
     {"role": "user" | "assistant", "content": str | [block, ...]}
 
-包含 ``text``、``thinking``、``tool_use`` 和 ``tool_result`` 块。现有的
+包含 ``text``、``image``、``thinking``、``tool_use`` 和 ``tool_result`` 块。现有的
 Stop 拦截门精确解析此格式，因此它是存储格式。仅在发出请求时在此处
 转换为 OpenAI 线路格式。
 """
@@ -95,8 +95,8 @@ def to_openai(
     """将块历史转换为 OpenAI 聊天消息。
 
     工具结果变为 ``role: tool`` 消息，必须紧跟发起调用的助手消息，
-    因此在共享同一用户消息的文本之前发出。相邻的纯文本用户消息会合并，
-    因为某些端点拒绝连续两条用户消息。
+    因此在共享同一用户消息的内容之前发出。相邻用户消息继续合并，
+    因为某些端点拒绝连续两条用户消息；只有含图片时才使用内容数组。
     """
     out: list[dict[str, Any]] = []
     if system:
@@ -105,7 +105,7 @@ def to_openai(
         if message.role == "assistant":
             out.append(_assistant_to_openai(message, echo_reasoning))
             continue
-        texts: list[str] = []
+        parts: list[Block] = []
         for block in message.blocks():
             if block.get("type") == "tool_result":
                 out.append(
@@ -116,13 +116,21 @@ def to_openai(
                     }
                 )
             elif block.get("type") == "text" and block.get("text"):
-                texts.append(block["text"])
-        if texts:
-            joined = "\n\n".join(texts)
-            if out and out[-1]["role"] == "user":
-                out[-1]["content"] += "\n\n" + joined
-            else:
-                out.append({"role": "user", "content": joined})
+                parts.append(text_block(block["text"]))
+            elif block.get("type") == "image" and isinstance(block.get("data_url"), str):
+                parts.append({"type": "image_url", "image_url": {"url": block["data_url"]}})
+        if not parts:
+            continue
+
+        # 将相邻的 Hook 上下文或用户追问合并到同一消息，保留文本和图片顺序。
+        previous = out.pop()["content"] if out and out[-1]["role"] == "user" else []
+        if isinstance(previous, str):
+            previous = [text_block(previous)]
+        parts = previous + parts
+        content = parts if any(part["type"] == "image_url" for part in parts) else "\n\n".join(
+            part["text"] for part in parts
+        )
+        out.append({"role": "user", "content": content})
     return out
 
 

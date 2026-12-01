@@ -317,6 +317,19 @@ def test_openai_provider_redacts_key_in_http_error(mock_http):
     assert "<key> was rejected" in str(raised.value)
 
 
+def test_openai_provider_omits_image_request_echo_on_http_error(mock_http):
+    url = "data:image/png;base64,aW1hZ2U="
+    mock_http(lambda request: httpx.Response(400, text=f"Rejected image: {url}"))
+    provider = providers.OpenAICompatProvider(secrets={})
+
+    with pytest.raises(providers.ProviderError) as raised:
+        collect(provider, [Message("user", [{"type": "image", "data_url": url}])])
+
+    assert raised.value.status == 400
+    assert url not in str(raised.value)
+    assert "图像请求失败" in str(raised.value)
+
+
 def test_openai_provider_wraps_invalid_sse_json(mock_http):
     def handler(request: httpx.Request):
         return httpx.Response(

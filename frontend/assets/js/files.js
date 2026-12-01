@@ -1,10 +1,14 @@
 import { send } from "./connection.js";
 import { loadMonaco } from "./dependencies.js";
 import { $, baseName, el, motionEase, motionPreference, outlineIcon, reduce, revealSurface } from "./dom.js";
+import { requestFrame } from "./frame-scheduler.js";
 import { openChoice } from "./menus.js";
 import { setWorkspace, workspace } from "./navigation.js";
 import { openOutput, outputs } from "./outputs.js";
+import { toggleRunScene } from "./scene.js";
 import { conversation } from "./session-state.js";
+import { renderVillageIllustration } from "./village-illustrations.js";
+import { subscribeWorld } from "./world.js";
 
 let editor = null;
 
@@ -32,10 +36,12 @@ function applyEditorTheme() {
 }
 
 // 关闭、Esc、外部点击共用同一交接；窄窗退场目录立即退出键盘导航，宽窗恢复常驻目录。
-function syncFileTreeInteraction() { document.querySelector(".file-explorer").inert = innerWidth <= 720 && !$("files-workspace").classList.contains("show-tree"); }
+function syncFileTreeInteraction() { $("file-explorer").inert = innerWidth <= 720 && !$("files-workspace").classList.contains("show-tree"); }
 function setFileTree(shown, restoreFocus = false) {
   $("files-workspace").classList.toggle("show-tree", shown); $("file-tree-toggle").setAttribute("aria-expanded", String(shown));
-  syncFileTreeInteraction(); if (restoreFocus) $("file-tree-toggle").focus();
+  syncFileTreeInteraction();
+  if (shown && innerWidth <= 720) $("close-file-tree").focus({preventScroll: true});
+  else if (restoreFocus) $("file-tree-toggle").focus({preventScroll: true});
 }
 $("file-tree-toggle").onclick = () => setFileTree(!$("files-workspace").classList.contains("show-tree"));
 $("close-file-tree").onclick = () => setFileTree(false, true);
@@ -46,8 +52,7 @@ $("code-wrap").onclick = () => { wordWrap = !wordWrap; $("code-wrap").setAttribu
 $("reader-more").replaceChildren(outlineIcon("M4 12h1M11.5 12h1M19 12h1"));
 
 $("reader-more").onclick = () => openChoice($("reader-more"), "文件选项", [
-  { label: "查看文件", checked: view === "code", action: () => document.querySelector('[data-view="code"]').click() },
-  { label: "查看最近结果", checked: view === "result", action: () => $("vresult").click() },
+  { label: "3D 运行视图", checked: !$("scene-panel").hidden, toggle: true, action: toggleRunScene },
   { label: "自动换行", checked: wordWrap, toggle: true, action: () => $("code-wrap").click() },
   { label: "返回对话", action: () => { setWorkspace("chat"); $("input").focus(); } }
 ]);
@@ -62,6 +67,26 @@ function languageOf(path) {
 /* ---------------- 工作区：文件、实时修改预览和结果卡片 ---------------- */
 const openFiles = new Map();   // 按 key 保存 {kind: file 或 change, path, content, error, rows, title}
 let activeFile = "", view = "code";
+let fileRead = null;
+
+function setFileRead(path, error = false) {
+  fileRead = path ? { path, error } : null;
+  const feedback = $("file-read");
+  feedback.hidden = !fileRead || view !== "code";
+  feedback.dataset.state = path ? (error ? "error" : "loading") : "";
+  $("file-read-message").textContent = !path ? "" : error
+    ? "暂时无法读取 " + baseName(path) + "，请确认连接后重试。"
+    : "正在读取 " + baseName(path) + "…";
+  const retry = $("file-read-retry");
+  const restoreFocus = !error && retry === document.activeElement;
+  retry.hidden = !error;
+  if (restoreFocus) $("viewer").focus({preventScroll: true});
+}
+// 连接中断时结束等待。重试仍走原来的只读请求，避免后台自动切走当前文件。
+subscribeWorld("connection", connected => {
+  if (connected === false && fileRead && !fileRead.error) setFileRead(fileRead.path, true);
+});
+$("file-read-retry").onclick = () => { if (fileRead?.error) openFile(fileRead.path); };
 const KW = /^(def|class|return|if|elif|else|for|while|in|not|and|or|import|from|as|with|try|except|finally|raise|async|await|lambda|yield|const|let|var|function|new|true|false|null|None|True|False|self|this|export|fn|pub|use|match|struct|impl)$/;
 function highlight(line) {
   // 单次遍历文本标记；后生成的高亮节点不会再次被其他规则匹配。
@@ -117,12 +142,14 @@ function showChange(key, title, rows, live) {
   view = "code"; showFile(key);
   setLive(live, live ? `正在写入 ${baseName(title)}` : `待确认修改 · ${baseName(title)}`);
   const adds = rows.filter((r) => r[3] === "add").length, dels = rows.filter((r) => r[3] === "del").length;
-  $("cstat").textContent = `${title} · +${adds} −${dels}`;
+  setFileMetadata(`${title} · +${adds} −${dels}`);
 }
+function setFileMetadata(value) { const status = $("cstat"); status.textContent = status.title = value; }
 function setLive(on, text) { const s = $("cstate"); s.className = on ? "live" : "live still"; s.textContent = text; }
 // 文件关闭按钮先阻止冒泡再删除缓存，必要时切到最后一个剩余文件。
 // 文件和滚动位置按会话清空；showFile 同时使旧的异步渲染失效。
 function resetFileView() {
+  setFileRead(null);
   openFiles.clear();
   fileViews.clear();
   textFileViews.clear();
@@ -183,14 +210,15 @@ async function showFile(key, focusTab = false) {
   const f = openFiles.get(activeFile);
   const restoreTextPosition = () => { const saved = textFileViews.get(key); box.scrollTop = saved?.top || 0; box.scrollLeft = saved?.left || 0; };
   if (!f) {
-    const empty = el("div", "blank"); empty.append(outlineIcon("M6 3h8l4 4v14H6zM14 3v5h4M9 12h6M9 16h6"), el("strong", null, "选择一个文件开始阅读"));
-    box.append(empty); $("cstat").textContent = ""; setLive(false, "空闲"); return;
+    const empty = el("div", "blank");
+    empty.append(renderVillageIllustration("signpost"), el("strong", null, "选择一个文件开始阅读"));
+    box.append(empty); setFileMetadata(""); setLive(false, "空闲"); return;
   }
   if (f.kind === "change") {
     const pre = el("pre", "src"); f.rows.forEach((r) => pre.append(srcRow(...r))); box.append(pre);
-    $("cstat").textContent = f.path; setLive(false, "修改预览"); restoreTextPosition(); return;
+    setFileMetadata(f.path); setLive(false, "修改预览"); restoreTextPosition(); return;
   }
-  $("cstat").textContent = f.path;
+  setFileMetadata(f.path);
   if (f.error) { box.append(el("div", "blank problem", `无法显示 ${f.path}：${f.error}`)); setLive(false, "读取失败"); return; }
   setLive(false, "加载编辑器"); box.append(el("div", "blank", "正在加载只读编辑器…"));
   const monaco = await loadMonaco();
@@ -213,15 +241,20 @@ async function showFile(key, focusTab = false) {
 // 这里只发送 open 请求；服务端 read_file 的返回通过 FileContent 进入 fileContent()。
 function openFile(path) {
   const previousFocus = document.activeElement;
-  setWorkspace("files"); setFileTree(false);
-  if (previousFocus !== document.body && !previousFocus.getClientRects().length) $("viewer").focus();
-  setLive(false, "读取中"); send({ type: "open", path });
+  setWorkspace("files"); setView("code"); setFileTree(false);
+  if (previousFocus?.closest("[inert]") || !previousFocus?.getClientRects().length) $("viewer").focus({preventScroll: true});
+  setFileRead(path, !send({ type: "open", path }));
 }
-function fileContent(e) { openFiles.set(e.path, { kind: "file", path: e.path, content: e.content, error: e.error }); showFile(e.path); }
+function fileContent(e) {
+  if (fileRead?.path === e.path) setFileRead(null);
+  openFiles.set(e.path, { kind: "file", path: e.path, content: e.content, error: e.error });
+  showFile(e.path);
+}
 // 切换代码和结果时同步按钮属性、hidden 和说明文字；若工作区收起则展开。
 function setView(v) {
-  $("reader-title").textContent = v === "code" ? "文件" : "结果";
   view = v;
+  $("viewer").parentElement.dataset.readerView = v;
+  $("file-read").hidden = v !== "code" || !fileRead;
   document.querySelectorAll("[data-view]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.view === v)));
   $("viewer").hidden = v !== "code"; $("result").hidden = v !== "result"; $("ftabs").hidden = v !== "code";
   if ($("centre").classList.contains("idle")) setIdle(false);
@@ -232,7 +265,7 @@ function setIdle(on) {
   // 原“收起”入口改为返回对话，完整释放阅读区域并保留编辑器状态。
   $("centre").classList.remove("idle");
   if (on) setWorkspace("chat");
-  requestAnimationFrame(() => { if (editor && workspace === "files") editor.layout(); });
+  requestFrame(() => { if (editor && workspace === "files") editor.layout(); });
 }
 $("fold").onclick = () => setIdle(true);
 const divider = $("divider");

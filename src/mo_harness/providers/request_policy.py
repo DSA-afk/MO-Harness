@@ -16,13 +16,29 @@ import logging
 from mo_harness.providers.client import ProviderError, build_request
 
 
+# 图片位置使用固定视觉预算；Base64 只计入独立的请求体积上限。
+IMAGE_TOKEN_RESERVE = 16_384
+MAX_INLINE_IMAGE_BYTES = 12 * 1024 * 1024
+
+
 @dataclass(frozen=True)
 class RequestSize:
     estimate: int
     limit: int
+    inline_image_bytes: int = 0
+
+    @property
+    def fits(self) -> bool:
+        return self.estimate <= self.limit and self.inline_image_bytes <= MAX_INLINE_IMAGE_BYTES
 
     def require_fit(self):
         # 容量检查发生在进入 Provider 之前，单列为请求前拦截。
+        if self.inline_image_bytes > MAX_INLINE_IMAGE_BYTES:
+            raise ProviderError(
+                "本次请求携带的图片历史过大，请尝试压缩历史或新建会话",
+                error_code="image_payload_limit",
+                error_boundary="request_precheck",
+            )
         if self.estimate > self.limit:
             raise ProviderError(
                 f"请求无法容纳：保守估算 {self.estimate:,} Token，"
@@ -33,9 +49,40 @@ class RequestSize:
 
 
 def request_size(model, system, messages, tools):
-    # 按实际协议体计量，包含 schema、转义参数与 extra_body。没有精确分词器时
-    # 按 UTF-8 字节数做保守估算，额外为消息分隔、输出和估算误差留出容量。
+    # 按实际协议体计量，包含 schema、转义参数与 extra_body。图片估算保留结构，
+    # 仅从估算副本移除 Base64，原请求继续携带完整图像。
     body = build_request(model, system, messages, tools)
+    visual_tokens = 0
+    inline_image_bytes = 0
+    metered = []
+    for message in body["messages"]:
+        if (
+            not isinstance(message, dict)
+            or message.get("role") != "user"
+            or not isinstance(content := message.get("content"), list)
+        ):
+            metered.append(message)
+            continue
+        parts = []
+        for part in content:
+            if not isinstance(part, dict) or part.get("type") != "image_url":
+                parts.append(part)
+                continue
+            image = part.get("image_url")
+            if isinstance(image, dict) and isinstance(url := image.get("url"), str):
+                visual_tokens += IMAGE_TOKEN_RESERVE
+                if url.startswith("data:"):
+                    inline_image_bytes += len(url)
+                    part = {**part, "image_url": {**image, "url": ""}}
+            parts.append(part)
+        metered.append({**message, "content": parts})
+    if visual_tokens and not model.accepts_images:
+        raise ProviderError(
+            f"当前模型 {model.id} 未启用图片输入，请切换到支持图片的模型，或新建会话",
+            error_code="image_input_unsupported",
+            error_boundary="request_precheck",
+        )
+    body["messages"] = metered
     encoded = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     output = body.get("max_completion_tokens", body.get("max_tokens", min(8192, model.context_window // 8)))
     if type(output) is not int or output < 0:
@@ -44,8 +91,11 @@ def request_size(model, system, messages, tools):
             error_code="invalid_output_budget",
             error_boundary="request_build",
         )
-    return RequestSize(len(encoded) + 4 * len(body["messages"]),
-                       model.context_window - output - max(16, model.context_window // 50))
+    return RequestSize(
+        len(encoded) + 4 * len(metered) + visual_tokens,
+        model.context_window - output - max(16, model.context_window // 50),
+        inline_image_bytes,
+    )
 
 
 @dataclass

@@ -1,8 +1,10 @@
+import { canvasAlpha, canvasColor } from "./theme-tokens.js";
+
 const layers = [
-  ["#1a2a22", "154,184,138"],
-  ["#141821", "200,196,188"],
-  ["#171d2a", "125,140,168"],
-  ["#2d1613", "224,101,79"],
+  ["strata-passed", "strata-pass-edge"],
+  ["strata-unknown", "strata-unknown-edge"],
+  ["strata-setup", "strata-setup-edge"],
+  ["strata-failed", "star-failed"],
 ];
 
 function ridge(ctx, points) {
@@ -16,9 +18,10 @@ function ridge(ctx, points) {
 // 原稿用叠起的噪声地层表示当前星图。厚度分母使用本次目录中的真实任务数。
 export function drawFailureStrata(ctx, width, height, counts, current, time, finish, noise) {
   const { passed, unknown, setup_error: setup, failed } = counts;
-  const total = passed + unknown + setup + failed;
+  const unscored = unknown + (counts.running ?? 0) + (counts.completed ?? 0) + (counts.review ?? 0);
+  const total = passed + unscored + setup + failed;
   if (!total) return;
-  const targets = [passed, passed + unknown, passed + unknown + setup, total];
+  const targets = [passed, passed + unscored, passed + unscored + setup, total];
   const unit = height * .16 / total;
   const amplitude = Math.min(30, height * .075);
   const pointCount = Math.ceil(width / 10) + 2;
@@ -33,8 +36,8 @@ export function drawFailureStrata(ctx, width, height, counts, current, time, fin
     );
     const [fill, stroke] = layers[index];
     const gradient = ctx.createLinearGradient(0, Math.min(...points), 0, height);
-    gradient.addColorStop(0, fill);
-    gradient.addColorStop(1, "#0b0d13");
+    gradient.addColorStop(0, canvasColor(fill));
+    gradient.addColorStop(1, canvasColor("sky-bottom"));
     ctx.globalAlpha = Math.min(1, thickness * 36);
     ctx.beginPath();
     ctx.moveTo(0, height);
@@ -47,10 +50,10 @@ export function drawFailureStrata(ctx, width, height, counts, current, time, fin
     ctx.beginPath();
     ctx.moveTo(0, points[0]);
     ridge(ctx, points);
-    ctx.strokeStyle = `rgba(${stroke},${index === 3 ? .75 : .4})`;
+    ctx.strokeStyle = canvasAlpha(stroke, index === 3 ? .75 : .4);
     ctx.lineWidth = 1.2;
     if (index === 3) {
-      ctx.shadowColor = "rgba(224,101,79,.9)";
+      ctx.shadowColor = canvasAlpha("star-failed", .9);
       ctx.shadowBlur = 14;
     }
     ctx.stroke();

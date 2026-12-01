@@ -1,0 +1,23 @@
+/* 颜色来自观星台令牌，插画之外沿用工作台表面和文字。 */
+.village-illustration{display:block;width:132px;height:auto;overflow:visible}
+.village-illustration path{stroke-width:calc(var(--world-pen-width,1) * 1.35);stroke-linecap:round;stroke-linejoin:round}
+.village-empty{display:grid;justify-items:center;gap:var(--space-2);padding:var(--space-8) var(--space-4);text-align:center;color:var(--text-secondary)}
+.village-empty p{margin:0}
+.blank .village-illustration{width:132px;height:auto}
+#welcome-illustration .village-illustration{width:clamp(94px,12vw,144px)}
+.welcome-beacon{position:relative;grid-column:3;grid-row:1;justify-self:end;color:var(--text-secondary);width:28px}
+.welcome-beacon .village-illustration{width:24px;height:24px;visibility:hidden}
+:is([data-lantern="running"],[data-lantern="approval"],[data-lantern="error"]):is(:has(.chat:not(.is-empty)),[data-entry-mode="task"]) .welcome-beacon .village-illustration{visibility:visible}
+.village-sr-status{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.village-lantern-core{fill:var(--village-lamp-color,var(--world-lantern));fill-opacity:var(--village-lamp-intensity,.17);transition:fill-opacity var(--motion-panel),fill var(--motion-panel)}
+.village-lantern-glow{opacity:var(--village-lamp-glow,0);transition:opacity var(--motion-panel)}
+.village-illustration radialGradient stop{stop-color:var(--village-lamp-color,var(--world-lantern-glow))}
+[data-lantern="idle"]{--village-lamp-intensity:.52;--village-lamp-glow:.27}
+[data-lantern="running"]{--village-lamp-intensity:1;--village-lamp-glow:.84}
+[data-lantern="approval"]{--village-lamp-color:var(--status-warning);--village-lamp-intensity:.74;--village-lamp-glow:.55}
+[data-lantern="error"]{--village-lamp-color:var(--status-error);--village-lamp-intensity:1;--village-lamp-glow:.36}
+.village-sprout{transition:opacity var(--motion-panel)}
+.village-crown{transform-origin:71px 85px;transform:scale(.28);opacity:0;transition:transform 400ms var(--ease-out),opacity var(--motion-panel)}
+.is-grown .village-sprout{opacity:0}
+.is-grown .village-crown{transform:none;opacity:1}
+@media(prefers-reduced-motion:reduce){.village-crown,.village-sprout,.village-lantern-core,.village-lantern-glow{transition:none}}

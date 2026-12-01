@@ -2,14 +2,14 @@
 @font-face{font-family:"JetBrains Mono";font-weight:400;font-display:swap;src:url(/vendor/design/jetbrains-400.woff2) format("woff2")}
 :root{
   color-scheme:light;
-  --surface-rail:#eeede9;--surface-canvas:#faf9f6;--surface-panel:#f2f0eb;--surface-raised:#ffffff;
-  --surface-hover:#e7e5df;--surface-selected:#dfddd6;--surface-pressed:#d5d2c9;--surface-user:#eeece6;
-  --text-primary:#292723;--text-secondary:#625f58;--text-tertiary:#6d6962;
-  --border-subtle:#dfdcd5;--border-control:#aaa59a;--accent:#a34d37;--accent-hover:#873f2e;--on-accent:#ffffff;
-  --scroll-thumb:#b5b0a5;--scroll-thumb-hover:#928c80;--message-current:#2f67b2;
-  --status-success:#28664e;--status-warning:#805b20;--status-error:#a33549;
+  --surface-rail:#eee5d7;--surface-canvas:#fcf8ef;--surface-panel:#f4ebdd;--surface-raised:#fffbf4;
+  --surface-hover:#eadecd;--surface-selected:#ead9c3;--surface-pressed:#e0cdb4;--surface-user:#f0e4d3;
+  --text-primary:#2c251f;--text-secondary:#655749;--text-tertiary:#6b5c4d;
+  --border-subtle:#e3d7c6;--border-control:#9a8571;--accent:#944831;--accent-hover:#783a27;--on-accent:#ffffff;
+  --scroll-thumb:#b3a08b;--scroll-thumb-hover:#917b64;--message-current:var(--accent);
+  --status-success:#28664e;--status-warning:#75521e;--status-error:#a33549;
   --success-bg:#e7f2eb;--warning-bg:#f9efdc;--error-bg:#fae9ed;--code-keyword:#615291;
-  --overlay:#121d2b40;--floating-shadow:0 12px 40px rgb(0 0 0 / 14%);
+  --overlay:#30251e49;--floating-shadow:0 12px 40px rgb(0 0 0 / 14%);
   --font-ui:"Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI","Microsoft YaHei","PingFang SC",sans-serif;
   --font-code:Consolas,"JetBrains Mono","Microsoft YaHei",monospace;
   --type-caption:12px;--type-control:13px;--type-body:14px;--type-title:16px;--type-heading:20px;
@@ -27,14 +27,74 @@
 }
 :root[data-theme="dark"]{
   color-scheme:dark;
-  --surface-rail:#151618;--surface-canvas:#1f2022;--surface-panel:#252628;--surface-raised:#2a2b2e;
-  --surface-hover:#303134;--surface-selected:#343538;--surface-pressed:#3d3e41;--surface-user:#303134;
-  --text-primary:#e8e7e4;--text-secondary:#b9b6af;--text-tertiary:#a09d96;
-  --border-subtle:#3a3b3e;--border-control:#686967;--accent:#dfa28c;--accent-hover:#ecc0ad;--on-accent:#281a15;
-  --scroll-thumb:#48494c;--scroll-thumb-hover:#65666a;--message-current:#73a5ff;
+  --surface-rail:#191815;--surface-canvas:#211e1b;--surface-panel:#2a2520;--surface-raised:#2f2823;
+  --surface-hover:#342c25;--surface-selected:#3d3026;--surface-pressed:#47382d;--surface-user:#302821;
+  --text-primary:#eee5d9;--text-secondary:#c7b8a7;--text-tertiary:#a99a88;
+  --border-subtle:#42382e;--border-control:#847363;--accent:#e2a78d;--accent-hover:#ecc0ad;--on-accent:#281a15;
+  --scroll-thumb:#56473b;--scroll-thumb-hover:#756354;
   --status-success:#81c6a4;--status-warning:#debc80;--status-error:#ec9ba6;
   --success-bg:#203329;--warning-bg:#342b1d;--error-bg:#362329;--code-keyword:#baa8de;
-  --overlay:#06090f88;--floating-shadow:0 16px 48px #00000066;
+  --overlay:#0f0c0a96;--floating-shadow:0 16px 48px #00000066;
+}
+/* 村庄世界：画布、立体视图和小插画共用色阶，普通工作区继续使用上方界面色。 */
+:root{
+  --world-sky-top:#fbf2df;--world-sky-bottom:#e8d9bc;--world-sky-haze:#b6a088;
+  --world-star:#564744;--world-star-passed:#7d4b31;--world-star-core:#533228;--world-star-failed:#a33549;
+  --world-star-ember:#a94b38;--world-star-setup:#536678;--world-star-running:#2f6270;
+  --world-star-completed:#a34d37;--world-star-review:#805b20;--world-constellation:#514444;
+  --world-canvas-text:#40362f;--world-canvas-secondary:#605045;--world-trajectory-model:#8e4937;--world-trajectory-tool:#4b667b;
+  --world-ground-1:#d5c5ad;--world-ground-1-base:#c9b8a3;--world-ground-1-edge:#87776e;
+  --world-ground-2:#bfc3aa;--world-ground-2-base:#abaf93;--world-ground-2-edge:#687267;
+  --world-ground-3:#a9b497;--world-ground-3-base:#909e85;--world-ground-3-edge:#65765d;
+  --world-ground-4:#97a27f;--world-ground-4-base:#808c70;--world-ground-4-edge:#657254;
+  --world-strata-passed:#bbc7a5;--world-strata-unknown:#ddd1b9;--world-strata-setup:#c9cbd0;--world-strata-failed:#dcab9c;
+  --world-strata-pass-edge:#667450;--world-strata-unknown-edge:#75695c;--world-strata-setup-edge:var(--world-star-setup);
+  --world-river:#608b94;--world-path:#a8785a;--world-path-edge:#855a41;--world-grass:#d6d4a6;
+  --world-ink:#514039;--world-ink-deep:#382e2c;--world-ink-muted:#675047;--world-ink-fine:#765e4f;--world-shadow:#423e35;
+  --world-wood:#ae7c5b;--world-wood-light:#d8af88;--world-wood-pale:#e6c7a2;--world-wood-shadow:#875b49;
+  --world-clay:#ad6b5b;--world-clay-light:#d59075;--world-clay-shadow:#794d44;
+  --world-roof:#b26750;--world-roof-shadow:#804940;--world-roof-edge:#62433b;
+  --world-stone:#9f9285;--world-stone-light:#d3bdaa;--world-stone-shadow:#756b65;
+  --world-water:#769396;--world-water-shadow:#546e76;--world-water-ink:#395c65;--world-water-glint:#456c76;
+  --world-leaf:#697c55;--world-leaf-shadow:#4c6047;--world-leaf-light:#9faf77;--world-leaf-pale:#a7ae73;
+  --world-cloak:#6b7f81;--world-cloak-light:#928778;--world-cloak-shadow:#4d5c64;--world-skin:#cd9e7f;
+  --world-lantern:#c88037;--world-lantern-glow:#dfaa58;--world-lantern-highlight:#f5d18c;
+  --world-pen-width:1;--world-pen-jitter:.65;
+  --world-scene-ambient:#cab498;--world-scene-key:#deb784;--world-scene-fill:#7a9c9c;
+  --world-scene-orbit:#5f6178;--world-scene-core:#a95139;--world-scene-idle:#746c64;--world-scene-running:#306872;
+  --world-scene-emission:#a34d37;--world-scene-emission-idle:#837a70;--world-scene-emission-running:#396d73;
+  --world-scene-emission-error:#a33549;--world-scene-emission-ok:#28664e;
+  --world-scene-session-east:#545392;--world-scene-session-europe:#34765f;--world-scene-session-west:#945b22;
+  --world-scene-card:#f8edda;
+}
+:root[data-theme="dark"]{
+  --world-sky-top:#1a2030;--world-sky-bottom:#0b0d13;--world-sky-haze:#817196;
+  --world-star:#f1e8d8;--world-star-passed:#f4e2be;--world-star-core:#fff8e8;--world-star-failed:#e0654f;
+  --world-star-ember:#ff966e;--world-star-setup:#7d8ca8;--world-star-running:#91bfd0;
+  --world-star-completed:#dfa28c;--world-star-review:#debc80;--world-constellation:#f1e4cb;
+  --world-canvas-text:#f1e8d8;--world-canvas-secondary:#c5b9aa;--world-trajectory-model:#dfa28c;--world-trajectory-tool:#8fb0e0;
+  --world-ground-1:#36394b;--world-ground-1-base:#212838;--world-ground-1-edge:#a89fb8;
+  --world-ground-2:#2c3b47;--world-ground-2-base:#16242d;--world-ground-2-edge:#85a0ab;
+  --world-ground-3:#263c37;--world-ground-3-base:#172b28;--world-ground-3-edge:#829f8e;
+  --world-ground-4:#28392f;--world-ground-4-base:#0d181b;--world-ground-4-edge:#8ca37b;
+  --world-strata-passed:#1a2a22;--world-strata-unknown:#141821;--world-strata-setup:#171d2a;--world-strata-failed:#2d1613;
+  --world-strata-pass-edge:#9ab88a;--world-strata-unknown-edge:#c8c4bc;
+  --world-river:#6d97a3;--world-path:#ab8d6b;--world-path-edge:#d0b588;--world-grass:#aebc95;
+  --world-ink:#756052;--world-ink-deep:#332f36;--world-ink-muted:#957b6a;--world-ink-fine:#b19683;--world-shadow:#080d10;
+  --world-wood:#927565;--world-wood-light:#ad8e76;--world-wood-pale:#c9aa90;--world-wood-shadow:#5c4b45;
+  --world-clay:#a67a70;--world-clay-light:#e3a88c;--world-clay-shadow:#644d56;
+  --world-roof:#80675f;--world-roof-shadow:#53434e;--world-roof-edge:#b19683;
+  --world-stone:#758079;--world-stone-light:#bca48d;--world-stone-shadow:#56535a;
+  --world-water:#75888a;--world-water-shadow:#435660;--world-water-ink:#a1adb0;--world-water-glint:#9ebbcc;
+  --world-leaf:#597d61;--world-leaf-shadow:#405745;--world-leaf-light:#8ba280;--world-leaf-pale:#bbc49b;
+  --world-cloak:#68717d;--world-cloak-light:#847b76;--world-cloak-shadow:#353c4c;--world-skin:#e4c9a6;
+  --world-lantern:#ffe3a6;--world-lantern-glow:#ffd291;--world-lantern-highlight:#fff0d2;
+  --world-scene-ambient:#6070a0;--world-scene-key:#ffb347;--world-scene-fill:#5ee1ff;
+  --world-scene-orbit:#9fb8ff;--world-scene-core:#ff9a3c;--world-scene-idle:#7b8db8;--world-scene-running:#9ef0ff;
+  --world-scene-emission:#ff6a00;--world-scene-emission-idle:#0d1426;--world-scene-emission-running:#1aa6c8;
+  --world-scene-emission-error:#8a1a10;--world-scene-emission-ok:#2fbf7a;
+  --world-scene-session-east:#6f8cff;--world-scene-session-europe:#6ee7a8;--world-scene-session-west:#ffb347;
+  --world-scene-card:#111624;
 }
 /* 基础控件：状态、字号、命中区和焦点由同一组令牌约束。 */
 *{box-sizing:border-box;scrollbar-width:thin;scrollbar-color:var(--border-control) transparent}

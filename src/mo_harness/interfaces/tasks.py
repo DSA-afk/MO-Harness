@@ -7,6 +7,7 @@ import asyncio
 import json
 import sqlite3
 import sys
+from contextlib import ExitStack
 from pathlib import Path
 
 from mo_harness.config import ConfigError
@@ -14,6 +15,7 @@ from mo_harness.tasks.control import checkpoint_action, control_task, selected_c
 from mo_harness.storage.execution_store import ExecutionStoreError
 from mo_harness.storage.jsonl_io import JsonlWriteError
 from mo_harness.storage.database import Database, DatabaseError
+from mo_harness.storage.diagnostics import observe_process
 from mo_harness.storage.event_projection import ProjectionError
 from mo_harness.storage.event_store import EventStoreError
 from mo_harness.storage.task_store import TaskStoreError
@@ -99,8 +101,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    diagnostics = ExitStack()
     try:
         database = Database(args.db)
+        if args.command not in {"init", "status", "events", "report", "preview-file", "preview-files"}:
+            # CLI 写入也进入同一个本地事务观察窗口。纯查询保留只读边界。
+            diagnostics.enter_context(observe_process(database.path, "cli", periodic=False))
         if args.command == "init":
             # 只有显式 init 才创建或升级数据库；查询不触发迁移。
             backup = database.initialize(backup_dir=database.path.parent / "backups")
@@ -185,6 +191,8 @@ def main(argv: list[str] | None = None) -> int:
         return error.code if isinstance(error, ConfigError) else 1
     except KeyboardInterrupt:
         return 130
+    finally:
+        diagnostics.close()
 
 
 if __name__ == "__main__":

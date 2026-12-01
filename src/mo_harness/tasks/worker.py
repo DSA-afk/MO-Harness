@@ -10,7 +10,8 @@ import json
 import os
 import sys
 import time
-from contextlib import aclosing
+import uuid
+from contextlib import aclosing, contextmanager
 from pathlib import Path
 from mo_harness.tasks.resource_usage import ResourceSampler
 from mo_harness.config import (
@@ -29,6 +30,7 @@ from mo_harness.security.windows_job import (
     join_supervisor_job, supervisor_job_is_alone,
 )
 from mo_harness.storage.database import Database
+from mo_harness.storage.diagnostics import observe_process
 from mo_harness.storage.execution_store import ExecutionStore
 from mo_harness.storage.jsonl_io import _locked
 from mo_harness.storage.managed_child_store import writer_workspace
@@ -104,12 +106,41 @@ class OwnedHooks(HookEngine):
         # 登记覆盖前台和 async Hook；超时、取消或存储失败保持未确认。
         event = payload["hook_event_name"]
         self.owner.require() if event == "SessionEnd" else self.owner.action_check()
-        self.owner.hook_started(event)
+        # 并行 Hook 可以使用同一事件名；调用身份使起止记录保持精确配对。
+        observation_id = uuid.uuid4().hex
+        self.owner.hook_started(event, observation_id=observation_id)
         result = await super()._run_one(registration, payload)
         # 只记录受信任注册项的命令摘要，验收声明不能传入可执行命令文本。
         digest = hashlib.sha256(registration.command.encode("utf-8")).hexdigest() if event == BEFORE_TASK_COMPLETE else None
-        self.owner.hook_finished(event, result[1], command_sha256=digest)
+        self.owner.hook_finished(event, result[1], command_sha256=digest, observation_id=observation_id)
         return result
+
+
+@contextmanager
+def _observe_stage(owner, stage):
+    # 起点用于诊断尚未返回的阶段；只记录类型和耗时，不复制过程正文。
+    observation_id = uuid.uuid4().hex
+    owner.record_stage_observation(stage, observation_id)
+    started = time.monotonic()
+    try:
+        yield
+    finally:
+        owner.record_stage_observation(stage, observation_id, finished=True, duration=time.monotonic() - started)
+
+
+class ObservedMcpManager(McpManager):
+    def __init__(self, configs, owner):
+        super().__init__(configs, log_dir=config_dir() / "logs")
+        self.owner = owner
+
+    async def discover(self, refresh=False):
+        with _observe_stage(self.owner, "mcp_discover"):
+            return await super().discover(refresh)
+
+    async def close(self):
+        with _observe_stage(self.owner, "mcp_close"):
+            await super().close()
+
 
 class WaitingApprover:
     def __init__(self, owner):
@@ -232,20 +263,21 @@ async def run_one(database, args):
         nonlocal cleanup_ok, cleanup_attempted
         cleanup_attempted = True
         try:
-            if session_started:
-                if waiting is None:
-                    await session.close()
+            with _observe_stage(owner, "worker_cleanup"):
+                if session_started:
+                    if waiting is None:
+                        await session.close()
+                    else:
+                        await session.close("waiting_children")
                 else:
-                    await session.close("waiting_children")
-            else:
-                # 配置尚未复核时只收资源，不启动 SessionEnd 等新外部活动。
-                steps = [
-                    session.hooks.close,
-                    lambda: session._retry_startups(final=True),
-                ]
-                if session.mcp is not None:
-                    steps.append(session.mcp.close)
-                await processes.run_cleanup(*steps)
+                    # 配置尚未复核时只收资源，不启动 SessionEnd 等新外部活动。
+                    steps = [
+                        session.hooks.close,
+                        lambda: session._retry_startups(final=True),
+                    ]
+                    if session.mcp is not None:
+                        steps.append(session.mcp.close)
+                    await processes.run_cleanup(*steps)
         except BaseException:
             cleanup_ok = False
             raise
@@ -313,7 +345,7 @@ async def run_one(database, args):
                 files or default_mcp_files(Path(values["cwd"])),
             )
             if configs:
-                mcp = McpManager(configs, log_dir=config_dir() / "logs")
+                mcp = ObservedMcpManager(configs, owner)
 
         transcript = Path(registered.transcript_path)
         if (phase == "resume" or owner.continuation is not None) and not transcript.is_file():
@@ -349,11 +381,15 @@ async def run_one(database, args):
         )
 
         # 当前 Worker 固定持有本段任务身份，避免从整份会话转录反推归属。
-        def observe_model_request(event):
+        def observe_runtime(event):
             if isinstance(event, ev.ModelRequestUpdated):
                 owner.record_model_observation(event.data)
+            elif isinstance(event, ev.HarnessStageUpdated):
+                owner.record_stage_observation(
+                    event.stage, event.observation_id, finished=event.finished, duration=event.duration_seconds,
+                )
 
-        session.bus.subscribe(observe_model_request)
+        session.bus.subscribe(observe_runtime)
 
         # agents={} 关闭普通委派；一个纯 review 批次最多交给两个独立 Worker。
         # 替换的是尚未启动的引擎；新引擎自身仍是进程资源的真实 owner。
@@ -580,45 +616,47 @@ def main(argv=None):
     database = Database(args.db.expanduser().resolve())
     try:
         if args.command == "cancel":
-            output = request_cancel(
-                database,
-                args.session,
-                args.task_id,
-                args.request_key,
-            )
+            with observe_process(database.path, "cli", periodic=False):
+                output = request_cancel(
+                    database,
+                    args.session,
+                    args.task_id,
+                    args.request_key,
+                )
         elif args.command == "approvals":
             output = list_human_approvals(database, args.session, args.task_id)
         elif args.command == "answer":
             # 只保存回答事实；不抢执行锁，也不在观察进程中授权或执行工具。
-            output = answer_human_approval(
-                database, args.session, args.task_id, args.approval_id, args.allowed,
-            )
+            with observe_process(database.path, "cli", periodic=False):
+                output = answer_human_approval(
+                    database, args.session, args.task_id, args.approval_id, args.allowed,
+                )
         else:
             # 复用已有跨进程锁原语；数据库真实路径使目录别名共用同一个锁。
             # 持锁覆盖执行与收尾，旧 Worker 仍活着时不能启动第二份执行。
-            slot = 0
-            if args.review_phase == "child":
-                with database.read() as connection:
-                    slot = review_slot(dispatch_links(connection, args.task_id), args.review_invocation)
-            elif args.review_phase is None:
-                with database.read() as connection:
-                    stage_pair = pairing(connection, args.task_id)
-                    slot = stage_pair["slot"] if stage_pair else 0
-            with _locked(
-                database.path.with_name(database.path.name + (".worker.1" if slot else ".worker")),
-                0.1,
-            ):
-                output = asyncio.run(run_one(database, args))
-            if args.worker_id is None:
-                # 直接领取的 Worker 自行同步；由 Supervisor 启动的各段在整轮收尾后统一同步。
-                TaskService(database).sync_finished_log(args.session, args.task_id)
+            with observe_process(database.path, "worker") as observation:
+                slot = 0
+                if args.review_phase == "child":
+                    with database.read() as connection:
+                        slot = review_slot(dispatch_links(connection, args.task_id), args.review_invocation)
+                elif args.review_phase is None:
+                    with database.read() as connection:
+                        stage_pair = pairing(connection, args.task_id)
+                        slot = stage_pair["slot"] if stage_pair else 0
+                with _locked(
+                    database.path.with_name(database.path.name + (".worker.1" if slot else ".worker")),
+                    0.1,
+                ):
+                    output = asyncio.run(run_one(database, args))
+                if args.worker_id is None:
+                    # 直接领取的 Worker 自行同步；由 Supervisor 启动的各段在整轮收尾后统一同步。
+                    TaskService(database).sync_finished_log(args.session, args.task_id)
+                returncode = 0 if output["task_status"] in {"paused", "succeeded", "cancelled", "waiting_children", "queued"} else 1
+                observation.finish("exited" if returncode == 0 else "failed", returncode)
+            print(json.dumps(output, ensure_ascii=False, indent=2))
+            return returncode
         print(json.dumps(output, ensure_ascii=False, indent=2))
-        return (
-            0
-            if args.command != "run"
-            or output["task_status"] in {"paused", "succeeded", "cancelled", "waiting_children", "queued"}
-            else 1
-        )
+        return 0
     except KeyboardInterrupt:
         return 130
     except Exception as error:

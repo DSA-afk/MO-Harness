@@ -497,7 +497,8 @@ class Session:
     # ------------------------------------------------------------- 压缩 ↓
 
     async def compact(self, trigger: str = "manual", instructions: str = "", *,
-                      facts=(), source_event_seq=None, system=None) -> str:
+                      facts=(), source_event_seq=None, system=None,
+                      image_prompt: Message | None = None) -> str:
         """只替换可安全切分的旧历史，新的用户输入和最近的工具配对原样保留。"""
         if not self.messages or (trigger == "manual" and self._turn_task and not self._turn_task.done()):
             return ""
@@ -507,14 +508,25 @@ class Session:
         cut = len(self.messages) - 1
         if any(b.get("type") == "tool_result" for b in self.messages[-1].blocks()):
             cut -= 1
+        # 活跃图片是本轮目标的一部分，压缩切点必须在其之前，工具尚未结束也一样。
+        if image_prompt is not None:
+            cut = min(cut, next((index for index, message in enumerate(self.messages)
+                                 if message is image_prompt), cut))
         if cut <= 0 or (cut == 1 and self.messages[0].extra.get("context_summary")):
             return ""
         original = self.messages[:cut]
         # 摘要请求同样要先能容纳。先用已归档内容组装，不修改程序保存的原文。
         history = self._packed(original, force=True)
         request = [*facts, *history, Message("user", ask)]
-        size = request_size(self.model, system, request, [])
-        while size.estimate > size.limit and cut > 1:
+        try:
+            size = request_size(self.model, system, request, [])
+        except ProviderError as exc:
+            # 旧会话可能在恢复后选用纯文本模型。报告压缩被拒并保留原历史。
+            if exc.error_code != "image_input_unsupported":
+                raise
+            self.bus.emit(ev.Notice("error", f"压缩失败，历史记录已保留：{exc}"))
+            return ""
+        while not size.fits and cut > 1:
             cut //= 2
             # 切点不得落在 assistant 调用与 user 结果中间。
             if any(b.get("type") == "tool_result" for b in self.messages[cut].blocks()):
@@ -523,7 +535,7 @@ class Session:
                 return ""
             request = [*facts, *history[:cut], Message("user", ask)]
             size = request_size(self.model, system, request, [])
-        if size.estimate > size.limit or (cut == 1 and self.messages[0].extra.get("context_summary")):
+        if not size.fits or (cut == 1 and self.messages[0].extra.get("context_summary")):
             return ""
         # 哈希定位实际摘要输入。事件序号单独留证，不因 Worker 的新心跳反复摘要。
         fingerprint = json.dumps([system, self.model.id, [asdict(m) for m in request]],
@@ -707,6 +719,7 @@ class Session:
         self,
         prompt: str,
         *,
+        images: tuple[str, ...] = (),
         execution: ExecutionStore | None = None,
         task_id: str | None = None,
         attempt_id: str | None = None,
@@ -714,7 +727,10 @@ class Session:
         """提交新输入；用户 Hook 与历史写入仅在此入口发生。"""
         if self._pending_review_id is not None:
             raise ExecutionConflict("原委派尚待配对，不能提交新目标")
-        return await self._send_bound(prompt, execution, task_id, attempt_id)
+        # 只附图时也给 Hook 和当前目标一个可读提示；图片始终作为独立内容块传递。
+        if images and not prompt.strip():
+            prompt = "请查看所附图片。"
+        return await self._send_bound(prompt, execution, task_id, attempt_id, images=images)
 
     async def resume_review(self, *, execution, task_id, attempt_id) -> ev.TurnEnded:
         # 接续点只能来自本次领取成功的父 Worker，不由调用方提交任意历史。
@@ -727,7 +743,7 @@ class Session:
             raise ExecutionConflict("当前执行没有匹配的委派接续点")
         return await self._send_bound(None, execution, task_id, attempt_id, checkpoint)
 
-    async def _send_bound(self, prompt, execution, task_id, attempt_id, checkpoint=None):
+    async def _send_bound(self, prompt, execution, task_id, attempt_id, checkpoint=None, *, images=()):
         """首次提交和委派恢复共用身份、并发与取消边界。"""
         if self._close_task is not None:
             raise RuntimeError("会话正在关闭或已经关闭")
@@ -789,7 +805,7 @@ class Session:
         # 绑定只通过本轮参数向下传递；不创建任务，也不残留到下轮普通输入。
         self._turn_task = asyncio.create_task(self._turn(
             prompt, execution=execution, task_id=task_id, attempt_id=attempt_id,
-            checkpoint=checkpoint,
+            checkpoint=checkpoint, images=images,
         ))
         try:
             return await self._turn_task
@@ -834,10 +850,12 @@ class Session:
             task_id: str | None = None,
             attempt_id: str | None = None,
             checkpoint=None,
+            images: tuple[str, ...] = (),
     ) -> ev.TurnEnded:
+        image_prompt = None
         if checkpoint is None:
             # 先通知轮次开始，再执行输入 Hook；被拦截的用户输入不写入历史。
-            self.bus.emit(ev.TurnStarted(prompt))
+            self.bus.emit(ev.TurnStarted(prompt, images))
             outcome = await self.hooks.run("UserPromptSubmit", prompt=prompt)
             self._report(outcome, "UserPromptSubmit")
             if outcome.blocked:
@@ -851,7 +869,12 @@ class Session:
                 )
             if self.permissions.mode == "plan":
                 self._add(Message("user", reminder(PLAN_MODE_NOTE), is_meta=True))
-            self._add(Message("user", prompt))
+            if images:
+                image_prompt = Message("user", [
+                    text_block(prompt),
+                    *({"type": "image", "data_url": data_url} for data_url in images),
+                ])
+            self._add(image_prompt or Message("user", prompt))
 
             # 这些限制状态按轮次重置；后续 _run_tools 会更新工具相关计数。
             stop_blocks = 0
@@ -933,7 +956,7 @@ class Session:
 
             assembler = StreamAssembler()
             try:
-                await self._stream(assembler, execution, task_id, prompt)
+                await self._stream(assembler, execution, task_id, prompt, image_prompt=image_prompt)
             except asyncio.CancelledError:
                 # 流式请求取消时解除取消计数；只保存已收到的正文，不保存半截工具调用。
                 _uncancel()
@@ -1102,16 +1125,43 @@ class Session:
         # 正文与工具参数继续通过各自的原有事件交付。
         self.bus.emit(ev.ModelRequestUpdated(data))
 
+    @contextlib.contextmanager
+    def _observe_harness_stage(self, stage, *, enabled):
+        if not enabled:
+            yield
+            return
+
+        # 只有持久后台执行会消费阶段事件；监听器故障不影响模型与工具的行为。
+        observation_id = uuid.uuid4().hex
+
+        def publish(finished, duration=None):
+            try:
+                self.bus.emit(ev.HarnessStageUpdated(stage, observation_id, finished, duration))
+            except Exception as error:
+                logging.getLogger(__name__).warning("后台阶段观测失败，异常类型=%s", type(error).__name__)
+
+        publish(False)
+        started = time.monotonic()
+        try:
+            yield
+        finally:
+            publish(True, time.monotonic() - started)
+
     async def _stream(
         self,
         assembler,
         execution=None,
         task_id=None,
         prompt=None,
+        *,
+        image_prompt: Message | None = None,
     ) -> None:
         preparation_began = time.monotonic()
+        observed = execution is not None
+        preparation = contextlib.ExitStack()
 
         try:
+            preparation.enter_context(self._observe_harness_stage("context", enabled=observed))
             system = self.system_prompt
             facts, seq, durable_goal = task_facts(
                 execution,
@@ -1120,18 +1170,22 @@ class Session:
                 self.tool_ctx.todos,
             )
             goal = prompt or durable_goal
+            goal_message = image_prompt or (Message("user", goal) if goal else None)
 
             def request_messages(force=False):
                 current = self._packed(self.messages, force=force)
-                if goal and not any(
-                    message.role == "user"
-                    and not message.is_meta
-                    and (
-                        message.text() == goal or message.text().startswith(goal + "\n")
+                # 压缩可能把旧文本和图片归入摘要；本轮恢复目标时仍送回完整原图。
+                if image_prompt is not None:
+                    present = any(message is image_prompt for message in current)
+                else:
+                    present = goal and any(
+                        message.role == "user"
+                        and not message.is_meta
+                        and (message.text() == goal or message.text().startswith(goal + "\n"))
+                        for message in current
                     )
-                    for message in current
-                ):
-                    return [*facts, Message("user", goal), *current]
+                if goal_message is not None and not present:
+                    return [*facts, goal_message, *current]
                 return [*facts, *current]
 
             specs = self._request_specs()
@@ -1144,7 +1198,7 @@ class Session:
             )
             threshold = min(self.model.soft_budget, size.limit)
 
-            if size.estimate >= threshold or self.meter.needs_compaction:
+            if size.estimate >= threshold or self.meter.needs_compaction or not size.fits:
                 self._pressure_defer = True
                 specs = self._request_specs()
                 messages = request_messages(force=True)
@@ -1156,8 +1210,8 @@ class Session:
                 )
 
                 floor = [*facts]
-                if goal:
-                    floor.append(Message("user", goal))
+                if goal_message is not None:
+                    floor.append(goal_message)
 
                 request_size(
                     self.model,
@@ -1167,14 +1221,17 @@ class Session:
                 ).require_fit()
 
                 if self.settings.auto_compact and (
-                    size.estimate >= threshold or self.meter.needs_compaction
+                    size.estimate >= threshold or self.meter.needs_compaction or not size.fits
                 ):
-                    if await self.compact(
-                        "auto",
-                        facts=floor,
-                        source_event_seq=seq,
-                        system=system,
-                    ):
+                    # 摘要可能发送独立模型请求；上下文准备和摘要流程分别计时。
+                    preparation.close()
+                    with self._observe_harness_stage("compaction", enabled=observed):
+                        compacted = await self.compact(
+                            "auto", facts=floor, source_event_seq=seq, system=system,
+                            image_prompt=image_prompt,
+                        )
+                    if compacted:
+                        preparation.enter_context(self._observe_harness_stage("context", enabled=observed))
                         messages = request_messages(force=True)
                         size = request_size(
                             self.model,
@@ -1207,6 +1264,8 @@ class Session:
                     type(observation_error).__name__,
                 )
             raise
+        finally:
+            preparation.close()
 
         # 请求策略自己的失败在这里处理，避免重复记录准备阶段拦截。
         async with contextlib.aclosing(

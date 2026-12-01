@@ -11,7 +11,7 @@ export function bridge(ctx, thing, level, t) {
       ink(g, p => {
         p.moveTo(-w * .45 + drift + 4 * i, 3 + i * 3);
         p.quadraticCurveTo(drift, 6 + i * 3, w * .48 + drift - 3 * i, 2 + i * 3);
-      }, null, "rgba(158,187,204,.38)", .75);
+      }, null, { token: "water-glint", opacity: .38 }, .75);
     }
     const deckY = x => -rise * (1 - (x / w) ** 2) - 3 * x / w;
     if (level < 3) {
@@ -19,7 +19,7 @@ export function bridge(ctx, thing, level, t) {
       for (let i = 0; i < planks; i++) {
         const x = -w + i * 2 * w / (planks - 1);
         const y = deckY(x);
-        pane(g, x - 2.4, y - 1.9, 4, 4, i % 2 ? "#a28a73" : "#b79a83");
+        pane(g, x - 2.4, y - 1.9, 4, 4, i % 2 ? "wood" : "wood-light");
       }
     } else {
       // 石拱的洞口沿溪流敞开。厚度和砖缝跟着桥面一起抬高。
@@ -33,7 +33,7 @@ export function bridge(ctx, thing, level, t) {
         p.lineTo(-w - 1, 9);
         p.closePath();
       };
-      ink(g, outline, tint(g, [0, -rise], [0, 11], ["#bca48d", "#5d585c"]), "#9e8d82", .8);
+      ink(g, outline, tint(g, [0, -rise], [0, 11], ["stone-light", "stone-shadow"]), "ink-muted", .8);
       g.save();
       g.beginPath();
       outline(g);
@@ -49,7 +49,7 @@ export function bridge(ctx, thing, level, t) {
             p.moveTo(px, yy - 3);
             p.lineTo(px + 1.5, yy + 4);
           }
-        }, null, "rgba(68,60,62,.48)", .85);
+        }, null, { token: "ink-deep", opacity: .48 }, .85);
       }
       g.restore();
     }
@@ -66,10 +66,10 @@ export function bridge(ctx, thing, level, t) {
         p.moveTo(x, y + 1);
         p.quadraticCurveTo(x - .6, y - rail * .48, x + .3, y - rail + .8);
       }
-    }, null, level < 3 ? "#c4a186" : "#d1b69e", level === 1 ? 1.1 : 1.6);
+    }, null, level < 3 ? "wood-light" : "wood-pale", level === 1 ? 1.1 : 1.6);
     if (level === 4) {
-      pane(g, -w + 2, -14, 4, 7, "#e3bd84", "#86695e");
-      pane(g, w - 8, -20, 4, 7, "#e3bd84", "#86695e");
+      pane(g, -w + 2, -14, 4, 7, "lantern", "ink-muted");
+      pane(g, w - 8, -20, 4, 7, "lantern", "ink-muted");
     }
     mossOn(g, -w + 7, 4, 10, decay);
   });
@@ -81,7 +81,7 @@ function steed(ctx, x, y, scale, phase, t, dark = false) {
   ctx.scale(scale, scale);
   const sway = t ? Math.sin(t * 1.4 + phase) * 1.15 : 0;
   shade(ctx, 28);
-  const coat = tint(ctx, [2, -44], [3, -18], dark ? ["#695c59", "#433f47"] : ["#a78065", "#5c4b45"]);
+  const coat = tint(ctx, [2, -44], [3, -18], dark ? ["stone", "ink-deep"] : ["wood", "wood-shadow"]);
   ink(ctx, g => {
     g.moveTo(-15, -31);
     g.quadraticCurveTo(-5, -40, 10, -33);
@@ -94,8 +94,8 @@ function steed(ctx, x, y, scale, phase, t, dark = false) {
     g.quadraticCurveTo(-2, -16, -15, -24);
     g.quadraticCurveTo(-19, -25, -15, -31);
     g.closePath();
-  }, coat, "#927565", .9);
-  for (const [x0, bend, color] of [[-12, -2.3, "#7b6257"], [-8, .8, "#5b4e4b"], [8, 1.9, "#9f806a"], [12, -.3, "#786158"]]) {
+  }, coat, "ink-muted", .9);
+  for (const [x0, bend, color] of [[-12, -2.3, "wood-shadow"], [-8, .8, "ink"], [8, 1.9, "wood"], [12, -.3, "wood-shadow"]]) {
     ink(ctx, g => {
       g.moveTo(x0, -25);
       g.quadraticCurveTo(x0 + bend, -11, x0 + bend * 1.3 + sway * .25, -1);
@@ -109,8 +109,8 @@ function steed(ctx, x, y, scale, phase, t, dark = false) {
     g.lineTo(21, -56 + sway);
     g.moveTo(23, -50 + sway);
     g.lineTo(26, -56 + sway);
-  }, null, "#453d42", 2.2);
-  leaf(ctx, 27, -47 + sway, 1.1, "#e4a985");
+  }, null, "ink-deep", 2.2);
+  leaf(ctx, 27, -47 + sway, 1.1, "skin");
   ctx.restore();
 }
 
@@ -122,9 +122,9 @@ function wagon(ctx, x, heavy, t) {
     g.lineTo(x + 13, y - 4);
     g.quadraticCurveTo(x + 16, y - 7, x + 18, y - 14);
     g.quadraticCurveTo(x - 3, y - 19, x - 21, y - 13);
-  }, "#8c6e5f", "#c19a79", 1);
+  }, "wood", "wood-pale", 1);
   if (heavy) for (let i = 0; i < 3; i++) {
-    pane(ctx, x - 13 + i * 8, y - 19, 8, 8, i % 2 ? "#95776b" : "#a48b73", "#655858");
+    pane(ctx, x - 13 + i * 8, y - 19, 8, 8, i % 2 ? "clay" : "wood-light", "ink-deep");
   }
   for (const wheel of [x - 10, x + 9]) {
     ink(ctx, g => {
@@ -133,18 +133,18 @@ function wagon(ctx, x, heavy, t) {
       g.quadraticCurveTo(wheel + 6, y - 9, wheel + 5.9, y - 3.6);
       g.quadraticCurveTo(wheel + 4.9, y + 1.3, wheel, y + 1.3);
       g.quadraticCurveTo(wheel - 5, y + 1, wheel - 5.5, y - 4);
-    }, "#4f4747", "#957b6a", 1.2);
+    }, "ink-deep", "ink-muted", 1.2);
     ink(ctx, g => {
       g.moveTo(wheel - 4.5, y - 4.2);
       g.quadraticCurveTo(wheel, y - 4, wheel + 5, y - 3.1);
       g.moveTo(wheel + Math.sin(t * .7), y - 8);
       g.lineTo(wheel + .3, y);
-    }, null, "#aa8b74", .8);
+    }, null, "wood-light", .8);
   }
   ink(ctx, g => {
     g.moveTo(x + 15, y - 13);
     g.quadraticCurveTo(x + 24, y - 14, x + 33, y - 21);
-  }, null, "#b29278", 1.3);
+  }, null, "wood-light", 1.3);
 }
 
 export function horse(ctx, thing, level, t) {
@@ -176,12 +176,12 @@ export function fence(ctx, thing, level) {
         p.lineTo(width + 2, yAt(width));
         p.quadraticCurveTo(-2, -1, -width - 3, yAt(-width));
         p.closePath();
-      }, tint(g, [0, -wall], [0, 6], ["#897f75", "#565355"]), "#a39484", .9);
+      }, tint(g, [0, -wall], [0, 6], ["stone", "stone-shadow"]), "ink-fine", .9);
       for (let row = 0; row < (level === 4 ? 3 : 1); row++) {
         for (let i = 0; i < 9; i++) {
           const x = (i - 4) * width / 4.75;
           const y = yAt(x) - 6.5 - row * 7 + Math.sin(i * 1.5) * .65;
-          pane(g, x - 3.2, y, 6.9, 4.1, i % 3 ? "#756c67" : "#a09283", "#625a58");
+          pane(g, x - 3.2, y, 6.9, 4.1, i % 3 ? "stone-shadow" : "stone-light", "ink");
         }
       }
     }
@@ -193,14 +193,14 @@ export function fence(ctx, thing, level) {
       ink(g, p => {
         p.moveTo(x, y - (level === 4 ? 15 : 0));
         p.quadraticCurveTo(x + .4, y - h * .7, x - .7, y - h);
-      }, null, i % 2 ? "#746156" : "#9a8170", level === 1 ? 2.5 : 3.2);
+      }, null, i % 2 ? "ink" : "wood", level === 1 ? 2.5 : 3.2);
     }
     if (level < 4) for (let i = 0; i < Math.min(2, level); i++) {
       const y = -9 - i * 7;
       ink(g, p => {
         p.moveTo(-width, y + yAt(-width));
         p.quadraticCurveTo(width * .18, y + i - .5, width, y + yAt(width));
-      }, null, i ? "#ad8b75" : "#755f56", 2.1);
+      }, null, i ? "wood-light" : "wood-shadow", 2.1);
     }
     // 补丁数等于已知重试数。更多补丁用网格挤进同一跨栏的占地。
     const retries = Number.isSafeInteger(thing.retriesCount) && thing.retriesCount > 0 ? thing.retriesCount : 0;
@@ -211,7 +211,7 @@ export function fence(ctx, thing, level) {
     for (let i = 0; i < retries; i++) {
       const x = (i % cols - (Math.min(cols, retries) - 1) * .5) * w;
       const y = yAt(x) - 16 + Math.floor(i / cols) * h;
-      pane(g, x - w * .43, y - h * .45, w * .84, h * .82, i % 2 ? "#b98779" : "#d1a08b");
+      pane(g, x - w * .43, y - h * .45, w * .84, h * .82, i % 2 ? "clay" : "clay-light");
     }
     mossOn(g, -width * .57, -4, 17, decay);
   });

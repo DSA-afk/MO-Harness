@@ -11,6 +11,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import contextlib
 import copy
 import dataclasses
@@ -50,6 +52,7 @@ from mo_harness.interfaces.preview import (
     read_file,
 )
 from mo_harness.interfaces.repl.terminal import run_async_command, run_command
+from mo_harness.interfaces.web import bailian_catalog
 from mo_harness.interfaces.web.frontend import frontend_directory
 from mo_harness.interfaces.web.vendor import (
     design_dir,
@@ -64,6 +67,53 @@ STATIC = frontend_directory()
 POLICY_VIOLATION = 1008
 CDN = "https://cdn.jsdelivr.net"  # 代码查看器、3D 库和字体从此加载；参见 index.html
 QUIET_EVENTS = (ev.HookContext,)  # 体积大且仅在转录中有用
+MAX_PROMPT_IMAGES = 4
+MAX_PROMPT_IMAGE_BYTES = 5 * 1024 * 1024
+IMAGE_HEADERS = {
+    "data:image/png;base64": b"\x89PNG\r\n\x1a\n",
+    "data:image/jpeg;base64": b"\xff\xd8\xff",
+    "data:image/webp;base64": b"RIFF",
+}
+
+
+def _prompt_images(value: Any) -> tuple[str, ...]:
+    # 只接收工作台生成的图片数据。不读取路径或远程 URL，也不从声明的 MIME 推断文件格式。
+    if not isinstance(value, list) or not 1 <= len(value) <= MAX_PROMPT_IMAGES:
+        raise ValueError("每条消息可添加 1 至 4 张图片")
+    total_bytes = 0
+    for url in value:
+        if not isinstance(url, str):
+            raise ValueError("图片数据无效，请重新添加")
+        header, _, encoded = url.partition(",")
+        signature = IMAGE_HEADERS.get(header)
+        if signature is None or not encoded:
+            raise ValueError("请选择 PNG、JPEG 或 WebP 图片")
+        # 先用编码长度限制解码内存，再按实际解码大小累计本条消息的总量。
+        if len(encoded) > 4 * ((MAX_PROMPT_IMAGE_BYTES - total_bytes + 2) // 3):
+            raise ValueError("每条消息的图片合计不能超过 5 MiB")
+        try:
+            data = base64.b64decode(encoded, validate=True)
+        except (binascii.Error, ValueError):
+            raise ValueError("图片数据无效，请重新添加") from None
+        if not data.startswith(signature) or (signature == b"RIFF" and data[8:12] != b"WEBP"):
+            raise ValueError("图片内容与文件格式不符，请重新添加")
+        total_bytes += len(data)
+        if total_bytes > MAX_PROMPT_IMAGE_BYTES:
+            raise ValueError("每条消息的图片合计不能超过 5 MiB")
+    return tuple(value)
+
+
+def _reject_prompt(
+    reply: asyncio.Queue[dict[str, Any]], message: dict[str, Any], text: str,
+) -> None:
+    # 回执只进入发起连接的队列，前端据此保留这条消息的图片草稿。
+    tab = message.get("tab")
+    request_id = message.get("request_id")
+    reply.put_nowait({
+        "type": "Notice", "level": "warn", "code": "prompt_rejected", "text": text,
+        "tab": tab if isinstance(tab, str) else None,
+        "request_id": request_id if isinstance(request_id, str) and len(request_id) <= 64 else None,
+    })
 
 def _asset_revision(paths: list[Path]) -> tuple[str, float]:
     """以文件名、纳秒修改时间和大小标识一组本地资源，轮询时只读元数据。"""
@@ -277,11 +327,13 @@ class Tab:
             "tab": self.id,
             "label": self.label,
             "model": session.model.id,
-            "models": list(self.panel.models),
+            **self.panel.model_catalog(),
             "mode": session.permissions.mode,
             "cwd": str(session.cwd),
             "session_id": session.transcript.session_id,
             "sandbox": session.tool_ctx.sandbox.enabled,
+            # 前端可以热重载。只有新版 Python 进程声明此能力，才允许发送图片。
+            "image_prompt": True,
             "busy": self.busy,
             "reply_timing": self.reply_timing(),
             "todos": list(session.tool_ctx.todos),
@@ -364,6 +416,25 @@ class Tab:
         if kind == "prompt":
             text = str(message.get("text") or "").strip()
 
+            if "images" in message:
+                # 图片消息始终进入会话轮次。即使正文以 / 开头，也不会运行本地命令。
+                if self.busy:
+                    _reject_prompt(reply, message, "任务正在执行，请先停止当前任务")
+                    return
+                if not self.session.model.accepts_images:
+                    _reject_prompt(reply, message, "当前模型未启用图片输入，请切换视觉模型或在模型设置中启用")
+                    return
+                try:
+                    images = _prompt_images(message["images"])
+                except ValueError as error:
+                    _reject_prompt(reply, message, str(error))
+                    return
+                self.start_turn(text, reply, images=images)
+                request_id = message.get("request_id")
+                if isinstance(request_id, str) and len(request_id) <= 64:
+                    reply.put_nowait({"type": "PromptAccepted", "tab": self.id, "request_id": request_id})
+                return
+
             # 斜杠命令可能直接输出结果，也可能返回模型提示词。
             if text.startswith("/"):
                 text = await self.command(text, reply)
@@ -414,7 +485,9 @@ class Tab:
                     }
                 )
 
-    def start_turn(self, text: str, reply: asyncio.Queue[dict[str, Any]]) -> None:
+    def start_turn(
+        self, text: str, reply: asyncio.Queue[dict[str, Any]], *, images: tuple[str, ...] = (),
+    ) -> None:
         if self.busy:
             reply.put_nowait(
                 {
@@ -427,7 +500,8 @@ class Tab:
             return
 
         # 创建轮次任务后立即返回，使页面消息循环能继续接收审批和取消。
-        self.turn = asyncio.create_task(self.session.send(text))
+        turn = self.session.send(text, images=images) if images else self.session.send(text)
+        self.turn = asyncio.create_task(turn)
 
     async def command(self, text: str, reply: asyncio.Queue[dict[str, Any]]) -> str:
         """运行斜杠命令。返回其代表的提示词，或空字符串。"""
@@ -462,7 +536,10 @@ class Tab:
             return ""
 
         # 复用终端命令处理；CapturedOutput 提供所需的 line 接口。
-        outcome = run_command(self.session, self.panel.models, text, out)  # type: ignore[arg-type]
+        models = self.panel.models
+        if words[0] in ("/model", "/models") and self.panel.bailian_models is not None:
+            models = models | self.panel.bailian_models
+        outcome = run_command(self.session, models, text, out)  # type: ignore[arg-type]
 
         if out.rows:
             answer("\n".join(out.rows))
@@ -510,6 +587,11 @@ class Panel:
         max_tabs: int = 6,
     ) -> None:
         self.models = models
+        # 免费候选随工作台实例刷新；已保存的模型设置和执行中的模型对象各自继续有效。
+        self.bailian_models: dict[str, ModelSpec] | None = None
+        self._catalog_task: asyncio.Task[None] | None = None
+        self._catalog_status: dict[str, Any] | None = None
+        self._catalog_replies: dict[asyncio.Queue[dict[str, Any]], Any] = {}
         self.token = token
         self.max_tabs = max_tabs
 
@@ -570,6 +652,42 @@ class Panel:
         for queue in self.clients:
             queue.put_nowait(payload)
 
+    def chat_model_specs(self) -> dict[str, ModelSpec]:
+        # None 供普通配置列表使用；开启百炼同步后只显示本次确认的免费候选。
+        return self.models if self.bailian_models is None else self.bailian_models
+
+    def model_catalog(self) -> dict[str, list[str]]:
+        return {"models": list(self.models), "chat_models": list(self.chat_model_specs())}
+
+    def start_model_catalog_refresh(self) -> None:
+        # 启动和按钮共用后台任务，等待浏览器授权时 WebSocket 仍可处理审批和取消。
+        if self._catalog_task is None or self._catalog_task.done():
+            self._catalog_task = asyncio.create_task(self._refresh_model_catalog())
+
+    async def _refresh_model_catalog(self) -> None:
+        status: dict[str, Any] = {"type": "ModelCatalogRefresh", "ok": False}
+        try:
+            codes = await bailian_catalog.list_free_models(self, {model.key_env for model in self.models.values()})
+            updated = {}
+            for code in codes:
+                configured = self.models.get(code)
+                # 保留已配置北京连接的高级参数，跳过被手动指向其他地址或密钥的同名项。
+                if configured is not None and not bailian_catalog.is_bailian_model(configured):
+                    continue
+                updated[code] = configured or ModelSpec(code, bailian_catalog.BAILIAN_BASE_URL, bailian_catalog.BAILIAN_KEY_ENV)
+                if len(updated) == 10:
+                    break
+            self.bailian_models = updated
+            self.broadcast({"type": "ModelCatalog", **self.model_catalog()})
+            status.update(ok=True, count=len(updated))
+        except ConfigError as error:
+            status["error"] = str(error)
+        self._catalog_status = status
+        self.broadcast(status)
+        for queue, request_id in self._catalog_replies.items():
+            queue.put_nowait({**status, "request_id": request_id})
+        self._catalog_replies.clear()
+
     def start_turn(self, text: str, reply: asyncio.Queue[dict[str, Any]]) -> None:
         # 保留原版入口：未指定标签的调用交给当前第一个标签。
         if self._closing:
@@ -583,6 +701,10 @@ class Panel:
 
         if kind == "model_settings":
             self.model_settings(message, reply)
+
+        elif kind == "model_catalog_refresh":
+            self._catalog_replies[reply] = message.get("request_id")
+            self.start_model_catalog_refresh()
 
         elif kind == "tab_new":
             await self.new_tab(message, reply)
@@ -603,8 +725,12 @@ class Panel:
 
         else:
             # 缺少标签或标签不存在时，按原版回退到当前第一个标签。
-            tab = self.tabs.get(str(message.get("tab"))) or self.first
-            await tab.handle(message, reply)
+            tab = self.tabs.get(str(message.get("tab")))
+            if tab is None and kind == "prompt" and "images" in message:
+                # 图片只能交给明确指定的目标会话，避免关闭标签后转发给其他会话和模型。
+                _reject_prompt(reply, message, "图片所属会话已关闭，请重新选择会话")
+                return
+            await (tab or self.first).handle(message, reply)
 
     def model_settings(self, message: dict[str, Any], reply: asyncio.Queue[dict[str, Any]]) -> None:
         # 此入口复用既有 WebSocket 的 Host／Origin／启动令牌校验；回执不包含明文密钥。
@@ -638,7 +764,8 @@ class Panel:
                 if (model is None or values[0].strip() != model.id) and values[0].strip() in self.models:
                     raise ConfigError("该模型名已存在，请从模型列表选择后再编辑")
                 model = save_model_connection(model, *values,
-                                              make_default=message.get("make_default", True) is True)
+                                              make_default=message.get("make_default", True) is True,
+                                              image_input=message.get("image_input"))
                 # 保存完成才切换运行中的连接；不修改其他会话的模型对象或触发模型请求。
                 self.models[model.id] = model
                 secrets = load_secrets()
@@ -658,7 +785,16 @@ class Panel:
                     session.models.pop(source_id, None)
                 model = tab.session.model  # 删除后回到当前会话所用模型的编辑项。
             if action != "get":
-                self.broadcast({"type": "ModelCatalog", "models": list(self.models)})
+                # 同步已被用户编辑的同名免费候选，避免选中后继续走旧连接配置。
+                if self.bailian_models is not None:
+                    affected = source_id if action == "delete" else model.id
+                    if affected in self.bailian_models:
+                        updated = self.models.get(affected)
+                        if updated is not None and bailian_catalog.is_bailian_model(updated):
+                            self.bailian_models[affected] = updated
+                        else:
+                            self.bailian_models.pop(affected)
+                self.broadcast({"type": "ModelCatalog", **self.model_catalog()})
             if apply:
                 tab.session.set_model(model)
                 self.broadcast(tab.state())
@@ -669,7 +805,9 @@ class Panel:
             except MissingKey:
                 has_key = False
             response.update(ok=True, model_id=model.id, base_url=model.base_url,
-                            has_api_key=has_key, models=list(self.models),
+                            has_api_key=has_key, image_input={None: "auto", True: "enabled",
+                                                             False: "disabled"}[model.supports_images],
+                            **self.model_catalog(),
                             active_model=tab.session.model.id, applied=apply,
                             version=hashlib.sha256(json.dumps(dataclasses.asdict(model), sort_keys=True).encode()).hexdigest(),
                             saved=saving)
@@ -683,15 +821,29 @@ class Panel:
         if self._closing:
             return
         def refuse(text: str) -> None:
-            reply.put_nowait({"type": "Notice", "level": "warn", "text": text})
+            reply.put_nowait({"type": "Notice", "level": "warn", "code": "tab_new_rejected", "text": text})
 
         # 在创建入口依据当前标签数量检查上限。
         if len(self.tabs) >= self.max_tabs:
             refuse(f"已打开 {self.max_tabs} 个会话，达到上限（max_tabs）")
             return
 
-        # 未指定或无法匹配模型时，沿用当前第一个标签的模型。
-        model = self.models.get(str(message.get("model") or ""), self.first.session.model)
+        requested = str(message.get("model") or "")
+        if self.bailian_models is None:
+            # 尚无同步结果时沿用既有设置与默认行为。
+            model = self.models.get(requested, self.first.session.model)
+        else:
+            # 同步后只能用当前候选新建。过期草稿要重新选，避免静默发给其他模型。
+            if not self.bailian_models:
+                refuse("暂无有免费额度的模型，请刷新后再新建会话")
+                reply.put_nowait({"type": "ModelCatalog", **self.model_catalog()})
+                return
+            if requested and requested not in self.bailian_models:
+                refuse("所选模型已不在免费列表中，请重新选择")
+                reply.put_nowait({"type": "ModelCatalog", **self.model_catalog()})
+                return
+            fallback = next(iter(self.bailian_models.values()))
+            model = self.bailian_models.get(requested or self.first.session.model.id, fallback)
 
         # 未指定目录时继承第一个标签的项目入口，保留路径别名上的限制。
         folder = str(message.get("cwd") or "").strip()
@@ -757,7 +909,10 @@ class Panel:
 
     def snapshot(self) -> list[dict[str, Any]]:
         """刚连接的页面所需的内容：每个标签页的状态，然后是标签页列表。"""
-        return [tab.state() for tab in self.tabs.values()] + [self.tabs_payload()]
+        snapshot = [tab.state() for tab in self.tabs.values()] + [self.tabs_payload()]
+        if self._catalog_status is not None:
+            snapshot.append(self._catalog_status)
+        return snapshot
 
     async def shutdown(self, close_sessions: bool) -> None:
         # 先关闭入口；生命周期和服务兜底共享同一次关闭，避免重复触发事件。
@@ -772,7 +927,7 @@ class Panel:
         await processes.wait_cleanup(self._shutdown_tasks[close_sessions])
 
     async def _shutdown(self, close_sessions: bool) -> None:
-        steps = []
+        steps = [self._stop_model_catalog_refresh]
         sessions = set()
         for tab in list(self.tabs.values()):
             steps.append(tab.shutdown)
@@ -791,6 +946,13 @@ class Panel:
             steps.append(self.mcp.close)
         # 一项失败仍尝试后续会话和共享 MCP，最后传播首个错误／取消。
         await processes.run_cleanup(*steps)
+
+    async def _stop_model_catalog_refresh(self) -> None:
+        if self._catalog_task is not None and not self._catalog_task.done():
+            self._catalog_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._catalog_task
+        await processes.shutdown_startups(self)
 
 
 def _sibling_session(template: Session, cwd: Path, model: ModelSpec) -> Session:
@@ -823,10 +985,30 @@ def create_app(
     manage_session: bool = True,
     factory: SessionFactory | None = None,
     task_db: Path | None = None,
+    refresh_bailian_on_start: bool = False,
 ) -> FastAPI:
     # 把初始 Session 装入 Panel；后续标签管理和页面消息都交给 Panel。
     panel = Panel(session, models, token, factory, session.settings.max_tabs)
+    if refresh_bailian_on_start and any(bailian_catalog.is_bailian_model(model) for model in models.values()):
+        # 第一次查询完成前保持空列表，不能把本地配置冒充有额度的模型。
+        panel.bailian_models = {}
     origins = {f"http://127.0.0.1:{port}", f"http://localhost:{port}"}
+
+    from mo_harness.interfaces.web.evaluation_api import evaluation_router
+    from mo_harness.interfaces.web.runtime_monitor import RuntimeMonitor
+    from mo_harness.interfaces.web.task_api import background_router
+    from mo_harness.storage.database import Database
+
+    # 与后台业务路由共用同一个库。监控只能读取调度事实、探测写锁和保存旁路样本。
+    background_db = task_db if task_db is not None else session.requested_cwd / ".local" / "tasks.db"
+    background_database = Database(background_db.expanduser().resolve())
+    monitor = RuntimeMonitor(background_database)
+
+    def transport_snapshot() -> dict[str, int]:
+        # Web 发送积压和 SQLite outbox 是两条独立的观测链。
+        depths = [queue.qsize() for queue in panel.clients]
+        return {"connections": len(depths), "queued_messages": sum(depths),
+                "max_pending_per_connection": max(depths, default=0)}
 
     @contextlib.asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -834,27 +1016,27 @@ def create_app(
         async with processes.cleanup_on_exit(lambda: panel.shutdown(close_sessions=manage_session)):
             if manage_session:
                 await session.start()
-            yield
+            if panel.bailian_models is not None:
+                panel.start_model_catalog_refresh()
+            async with monitor.run(transport_snapshot):
+                yield
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.panel = panel
 
-    # 普通启动也提供页面启用入口；此处只选定路径，不隐式创建或升级数据库。
-    from mo_harness.interfaces.web.evaluation_api import evaluation_router
-    from mo_harness.interfaces.web.task_api import background_router
-    from mo_harness.storage.database import Database
-
-    background_db = task_db if task_db is not None else session.requested_cwd / ".local" / "tasks.db"
     app.include_router(
         background_router(
-            Database(background_db.expanduser().resolve()),
+            background_database,
             cwd=session.requested_cwd,
             model_id=session.model.id,
             token=token,
             origins=origins,
+            monitor=monitor,
         )
     )
-    app.include_router(evaluation_router(cwd=session.requested_cwd, token=token, origins=origins))
+    app.include_router(evaluation_router(
+        cwd=session.requested_cwd, token=token, origins=origins, model_specs=panel.chat_model_specs,
+    ))
 
     # 两组静态资源都已准备好时，CSP 不再允许 CDN。
     # 此处只检查资源，不执行下载；页面优先使用 /vendor。
@@ -863,6 +1045,7 @@ def create_app(
     csp = (
         f"default-src 'self'; script-src 'self' 'unsafe-inline'{cdn}; "
         f"style-src 'self' 'unsafe-inline'{cdn}; font-src 'self'{cdn} data:; "
+        "img-src 'self' data:; "
         f"worker-src blob:; connect-src 'self'{cdn} "
         f"ws://127.0.0.1:{port} ws://localhost:{port}; frame-ancestors 'none'"
     )
@@ -961,6 +1144,7 @@ def create_app(
         finally:
             # 清理本连接的广播队列和发送任务，不在此关闭标签或会话。
             panel.clients.discard(queue)
+            panel._catalog_replies.pop(queue, None)
             sender.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await sender
@@ -1025,7 +1209,7 @@ async def serve(
     import uvicorn
 
     token = new_token()
-    app = create_app(session, models, token, port, task_db=task_db)
+    app = create_app(session, models, token, port, task_db=task_db, refresh_bailian_on_start=True)
 
     # create_app 负责装配应用，uvicorn 才负责监听本地端口。
     config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", ws="websockets")

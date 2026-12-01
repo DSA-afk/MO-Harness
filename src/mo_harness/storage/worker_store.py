@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import getpass
 import json
+import logging
 import os
+import sqlite3
 import time
 import uuid
 from contextlib import contextmanager
@@ -13,8 +15,8 @@ from datetime import UTC, datetime
 
 from mo_harness.runtime.file_checkpoints import verify_json_artifact
 from mo_harness.storage.workflow_store import pairing, pair_scope
-from mo_harness.storage.database import Database
-from mo_harness.storage.event_store import append_event
+from mo_harness.storage.database import Database, DatabaseError
+from mo_harness.storage.event_store import EventStoreError, append_event
 from mo_harness.storage.managed_child_store import delegation_scope, mark_review_children_unknown
 from mo_harness.storage.task_store import TaskStoreError
 from mo_harness.tasks.models import JsonObject, TaskStatus
@@ -665,6 +667,20 @@ class WorkerOwner:
             )
             self.check(connection)
 
+    def record_stage_observation(self, stage, observation_id, *, finished=False, duration=None):
+        # 诊断失败不改变执行；单独使用短锁等待，且仍检查本次执行权。
+        try:
+            with Database(self.database.path, timeout=0.02).transaction() as connection:
+                self.check(connection)
+                data = {"stage": stage, "observation_id": observation_id}
+                if finished:
+                    data["duration_seconds"] = duration
+                kind = "background_stage_finished" if finished else "background_stage_started"
+                _event(connection, self.task_id, kind, data, self.attempt_id)
+                self.check(connection)
+        except (DatabaseError, EventStoreError, ExecutionLost, OSError, sqlite3.Error) as error:
+            logging.getLogger(__name__).warning("后台阶段观测未保存：%s", type(error).__name__)
+
     def observe_stop(self):
         with self.database.transaction() as connection:
             row = self.check(connection)
@@ -774,7 +790,7 @@ class WorkerOwner:
             ).fetchone()
             return bool(command and command[0] == "pause")
 
-    def hook_started(self, event):
+    def hook_started(self, event, *, observation_id=None):
         with self.database.transaction() as connection:
             self.check(connection)
             connection.execute(
@@ -785,12 +801,12 @@ class WorkerOwner:
                 connection,
                 self.task_id,
                 "background_hook_started",
-                {"event": event},
+                {"event": event, **({"observation_id": observation_id} if observation_id else {})},
                 self.attempt_id,
             )
             self.check(connection)
 
-    def hook_finished(self, event, code, *, command_sha256=None):
+    def hook_finished(self, event, code, *, command_sha256=None, observation_id=None):
         with self.database.transaction() as connection:
             self.check(connection)
             if code is None:
@@ -807,7 +823,8 @@ class WorkerOwner:
                 connection,
                 self.task_id,
                 "background_hook_returned",
-                {"event": event, "exit_code": code, **({"command_sha256": command_sha256} if command_sha256 else {})},
+                {"event": event, "exit_code": code, **({"command_sha256": command_sha256} if command_sha256 else {}),
+                 **({"observation_id": observation_id} if observation_id else {})},
                 self.attempt_id,
             )
             self.check(connection)

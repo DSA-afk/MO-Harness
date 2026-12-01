@@ -1,17 +1,20 @@
 import { evaluationApi, projectSky } from "./eval-api.js";
+import { evaluationScoreLabel, evaluationScoreStatus } from "./evaluation-tracker.js";
 import { createStarSky } from "./star-sky.js";
 import { buildVillage } from "./village-model.js";
+import { openChoice } from "./menus.js";
+import { subscribeWorld } from "./world.js";
+import { growSeedling, renderVillageIllustration } from "./village-illustrations.js";
 
 const stage = document.getElementById("obs-stage");
 const part = (id) => stage.querySelector("#obs-" + id);
 const dom = Object.fromEntries([
   "sky", "verdict", "subtitle", "fixture", "source", "demo", "retry", "task-list", "task", "task-detail",
-  "notice", "notice-text", "data-options",
-  "from", "to", "run-choices", "from-label", "to-label", "range", "play",
-  "ground-focus", "ground-items", "ground-tooltip", "person-description",
+  "notice", "notice-text", "data-options", "seedling", "task-trigger", "task-close",
+  "ground-focus", "ground-items", "ground-tooltip", "ground-values", "person-description",
 ].map(id => [id, part(id)]));
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
-const statusLabel = { passed: "通过", failed: "失败", setup_error: "初始化异常", unknown: "尚未测量" };
+const statusLabel = { passed: "通过", failed: "失败", setup_error: "初始化异常", unknown: "尚未测量", running: "测试运行中", completed: "执行结束", review: "需人工核对" };
 const sourceLabel = { benchmark: "Benchmark 历史记录", legacy: "旧题集", dev001: "DEV-001 试验" };
 const emptySky = "暂无评测记录";
 const benchmarkGroups = {
@@ -32,19 +35,18 @@ let request = null;
 let catalog = [];
 let runs = [];
 let sourceRuns = [];
-let endpoints = [null, null];
+let selectedRun = null;
 let tracks = [];
 let ready = false;
-let progress = 0;
-let playing = false;
-let animation = 0;
-let lastFrame = 0;
-let direction = 1;
 let notice = "";
 let hoverPanel = null;
 let currentMetrics = [];
 const groundControls = new Map();
 let nextDescriptionId = 0;
+let markLog = () => {}, openLogRun = () => {};
+let pendingFocus = null, lastRealCompletion = null, seedlingTimer = 0, growing = false, pendingGrowth = false;
+const seedling = renderVillageIllustration("seedling");
+dom.seedling.append(seedling);
 
 function setText(element, value) {
   if (element.textContent !== value) element.textContent = value;
@@ -53,28 +55,25 @@ function setText(element, value) {
 function endpointLabel(run) {
   if (!run) return "";
   const date = Date.parse(run.created_at);
-  if (demo) return run.run_id === "sample-a" ? "示例 A" : "示例 B";
+  if (demo) return "示例运行";
   const slot = sourceRuns.findIndex(item => item.run_id === run.run_id);
   const prefix = slot >= 0 ? "运行 " + (slot + 1) : "运行";
   return Number.isFinite(date) ? prefix + " · " + runDate.format(date) : prefix;
 }
 
-function readVerdict({ counts, transitioning }) {
-  const { passed, failed, setup_error: setup, unknown } = counts;
+function readVerdict({ counts }) {
   if (notice) {
     setText(dom.subtitle, notice);
     return;
   }
-  const total = passed + failed + setup + unknown;
-  const phase = transitioning ? "运行切换中" : endpointLabel(endpoints[progress >= 1 ? 1 : 0]);
-  if (total) {
-    setText(dom.verdict, passed + " 颗亮着，" + failed + " 颗发红，" + setup + " 颗初始化异常。");
-    setText(dom.subtitle, [unknown + " 项尚未测量", demo ? "交互示例" : sourceLabel[dom.source.value], phase].filter(Boolean).join(" · "));
+  const statuses = Object.entries(counts).filter(([, count]) => count).map(([state, count]) => statusLabel[state] + " " + count + " 项");
+  if (statuses.length) {
+    setText(dom.verdict, statuses.join("，"));
+    setText(dom.subtitle, [demo ? "交互示例" : sourceLabel[dom.source.value], endpointLabel(selectedRun), ...statuses].filter(Boolean).join(" · "));
   } else {
     setText(dom.verdict, "Harness 观星台");
     setText(dom.subtitle, emptySky);
   }
-  dom.range.setAttribute("aria-valuetext", transitioning ? "运行切换中" : phase || "无可比较运行");
 }
 
 function appendDetail(parent, tag, content) {
@@ -84,27 +83,25 @@ function appendDetail(parent, tag, content) {
 }
 
 function showSelection(selection) {
-  const { task, result, pinned } = selection ?? {};
+  const { task, result, pinned, hovered } = selection ?? {};
+  const pointed = hovered && tracks.find(entry => entry.id === hovered);
+  markLog(demo ? null : (pointed ?? task)?.runId ?? ((pointed || task) ? selectedRun?.run_id : null));
   if (!task || !result) {
     dom.task.value = "";
     dom["task-detail"].replaceChildren();
     return;
   }
-  // 画布负责悬停笔触；原文和步骤交给原生控件，键盘和触屏可以查看。
+  // 画布悬停更新日志高亮，只有激活才打开详情。
   if (!pinned && !dom["task-list"].open) return;
-  if (pinned) {
-    dom["data-options"].open = false;
-    dom["task-list"].open = true;
-  }
   dom.task.value = task.id;
   const detail = dom["task-detail"];
   detail.replaceChildren();
-  appendDetail(detail, "strong", task.id + " · " + task.title);
-  const status = statusLabel[result.status] ?? statusLabel.unknown;
+  appendDetail(detail, "strong", task.runId ? task.title : task.id + " · " + task.title);
+  const status = result.executionLabel || statusLabel[result.status] || statusLabel.unknown;
   const duration = Number.isFinite(result.seconds) ? result.seconds.toFixed(2) + " 秒" : null;
   const durationLabel = !demo && dom.source.value === "benchmark" ? "用例耗时" : "耗时";
   const durationText = duration ? durationLabel + " " + duration : durationLabel + "尚未测量";
-  const detailParts = [task.category, status, status === statusLabel.unknown && duration === null ? null : durationText];
+  const detailParts = [task.category, status, result.scoreLabel, status === statusLabel.unknown && duration === null ? null : durationText];
   appendDetail(detail, "p", detailParts.filter(Boolean).join(" · "));
   if (result.failureReason) appendDetail(detail, "p", result.failureReason);
   if (result.inferred) appendDetail(detail, "p", "顺序为推断");
@@ -124,16 +121,6 @@ const unknown = "尚未测量";
 const metricDisplay = metric => metric.display || unknown;
 const levelText = metric => metric.level == null ? "等级尚未测量" : "等级 " + metric.level + "/4";
 
-function changeText({ change, from, to }) {
-  if (change === "build") return "对比运行未测量，本次运行已有观测";
-  if (change !== "upgrade" && change !== "decline") return "";
-  if (from?.level == null || to?.level == null) return "";
-  const levels = "等级 " + from.level + " 到 " + to.level;
-  return change === "decline"
-    ? levels + " · 已测数值跨过等级阈值（" + metricDisplay(from) + " → " + metricDisplay(to) + "）。根因未知。"
-    : levels + " · " + metricDisplay(from) + " → " + metricDisplay(to);
-}
-
 function updateTooltip(content) {
   const panel = dom["ground-tooltip"];
   panel.replaceChildren();
@@ -149,24 +136,9 @@ function updateTooltip(content) {
     panel.append(list);
   } else {
     const metric = content.thing;
+    // 浮层只读当前展示值，缺少观测时沿用「尚未测量」。
     appendDetail(panel, "strong", metric.name);
-    appendDetail(panel, "p", metricDisplay(metric) + (metric.measured ? " · " + levelText(metric) : ""));
-    panel.lastElementChild.className = "obs-metric-value";
-    if (metric.level != null) {
-      const meter = document.createElement("meter");
-      meter.min = 0;
-      meter.max = 4;
-      meter.value = metric.level;
-      panel.append(meter);
-    }
-    const change = changeText(content);
-    if (change) {
-      appendDetail(panel, "p", change);
-      panel.lastElementChild.className = "obs-metric-change";
-    }
-    for (const line of [metric.nextText, metric.formula, metric.coverage, metric.thresholdsText]) {
-      if (line) appendDetail(panel, "p", line);
-    }
+    appendDetail(panel, "p", metricDisplay(metric));
   }
   panel.hidden = false;
   return { width: panel.offsetWidth, height: panel.offsetHeight };
@@ -184,7 +156,6 @@ function showGroundHover(hit) {
     : { ...hit, thing: hit.to ?? hit.thing };
   const stageWidth = stage.clientWidth, stageHeight = stage.clientHeight;
   const same = hoverPanel && hoverPanel.id === content.id && hoverPanel.thing === content.thing
-    && hoverPanel.change === content.change && hoverPanel.from === content.from && hoverPanel.to === content.to
     && hoverPanel.stageWidth === stageWidth
     && (content.metrics?.every((metric, i) => metric === hoverPanel.metrics?.[i]) ?? true);
   if (!same) hoverPanel = { stageWidth, ...content, ...updateTooltip(content) };
@@ -199,10 +170,23 @@ function showGroundHover(hit) {
 
 const sky = createStarSky(dom.sky, {
   onFrame: readVerdict, onSelection: showSelection, onGroundHover: showGroundHover, onGroundItems: renderGroundList,
+  onActivate: activateTask,
 });
+function activateTask(task, fromMenu = false) {
+  const run = task?.runId || (task && !fromMenu ? selectedRun?.run_id : null);
+  if (run && !demo) { openLogRun(run); return; }
+  if (!dom["task-list"].open) dom["task-list"].showModal();
+  dom["task-close"].focus();
+}
 
 function renderGroundList(metrics) {
   currentMetrics = metrics;
+  const values = dom["ground-values"];
+  values.replaceChildren();
+  for (const metric of metrics) {
+    appendDetail(values, "dt", metric.name);
+    appendDetail(values, "dd", [metricDisplay(metric), metric.measured ? levelText(metric) : "", metric.nextText, metric.formula, metric.coverage, metric.thresholdsText].filter(Boolean).join(" · "));
+  }
   setText(dom["person-description"], metrics.map(metric => metric.name + " " + metricDisplay(metric)).join("，"));
   const list = dom["ground-items"];
   const currentIds = new Set(metrics.map(metric => metric.id));
@@ -213,7 +197,7 @@ function renderGroundList(metrics) {
     groundControls.delete(id);
   }
   let reference = list.firstElementChild;
-  // 地基和建筑共用注册表顺序。保留原控件，时间轴改变时焦点不会无故丢失。
+  // 地基和建筑共用注册表顺序，更新数据时保留原控件和键盘焦点。
   for (const metric of metrics) {
     let entry = groundControls.get(metric.id);
     if (!entry) {
@@ -234,10 +218,7 @@ function renderGroundList(metrics) {
     reference = entry.row.nextElementSibling;
     if (entry.metric !== metric) {
       entry.metric = metric;
-      setText(entry.description, [
-        metricDisplay(metric), metric.measured ? levelText(metric) : "", metric.nextText,
-        metric.formula, metric.coverage, metric.thresholdsText,
-      ].filter(Boolean).join(" · "));
+      setText(entry.description, metricDisplay(metric));
     }
   }
 }
@@ -256,82 +237,49 @@ dom["ground-focus"].addEventListener("click", event => {
 dom["ground-focus"].addEventListener("keydown", event => {
   if (event.key === "Escape") {
     sky.clearGroundFocus();
-    dom["task-list"].querySelector("summary").focus();
+    dom["task-close"].focus();
   }
 });
 
-function pause() {
-  playing = false;
-  if (animation) cancelAnimationFrame(animation);
-  animation = 0;
-  lastFrame = 0;
-  setText(dom.play, "▶");
-  dom.play.setAttribute("aria-pressed", "false");
-  dom.play.setAttribute("aria-label", "播放运行切换");
-}
-
-function setProgress(value) {
-  progress = value;
-  dom.range.value = String(Math.round(value * 1000));
-  sky.setProgress(value);
-}
-
-function playFrame(now) {
-  if (!playing) return;
-  const delta = lastFrame ? Math.min(50, now - lastFrame) / 7000 : 0;
-  lastFrame = now;
-  const next = Math.min(1, Math.max(0, progress + direction * delta));
-  setProgress(next);
-  if (next === 0 || next === 1) direction = next === 0 ? 1 : -1;
-  animation = requestAnimationFrame(playFrame);
-}
-
-function updateTimeline() {
-  const compare = !!endpoints[0] && !!endpoints[1] && endpoints[0].run_id !== endpoints[1].run_id;
-  dom.range.disabled = !compare;
-  dom.play.disabled = !compare || reducedMotion.matches;
-  setText(dom["from-label"], endpointLabel(endpoints[0]) || "尚无运行");
-  setText(dom["to-label"], compare ? endpointLabel(endpoints[1]) : "");
-}
-
-function setSky(tasks, from = null, to = from) {
-  pause();
-  endpoints = [from ?? to, to ?? from];
+function setSky(tasks, run = null, animate = false) {
+  const previousSelection = dom.task.value;
+  selectedRun = run;
   tracks = tasks;
-  // 改变题集或运行对时，主动清空上一次下钻，避免显示成同一份证据。
-  dom["task-list"].open = false;
-  dom.task.replaceChildren(new Option("选择任务", ""), ...tracks.map(task => new Option(task.id + " · " + task.title, task.id)));
+  // 更换题集或运行时清空上一次下钻，避免沿用旧运行的证据。
+  dom.task.replaceChildren(new Option("选择任务", ""), ...tracks.map(task => new Option(task.runId ? task.title : task.id + " · " + task.title, task.id)));
   dom.task.disabled = !tracks.length;
   showSelection(null);
-  updateTimeline();
-  dom.fixture.hidden = !demo && !endpoints.some(run => run?.fixture);
+  dom.fixture.hidden = !demo && !run?.fixture && !tasks.some(task => task.fixture);
   if (!notice) {
-    dom.notice.hidden = !!tasks.length;
+    if (!growing) dom.notice.hidden = !!tasks.length;
+    dom.seedling.hidden = !!tasks.length && !growing;
     if (!tasks.length) {
       setText(dom["notice-text"], emptySky);
       setText(dom.subtitle, emptySky);
     }
   }
-  // setData 会立刻回传首帧判词，需先让控制器回到这对运行的起点。
-  progress = 0;
-  dom.range.value = "0";
   showGroundHover(null);
-  sky.setData({ tasks: tracks, fromLabel: endpointLabel(endpoints[0]), toLabel: endpointLabel(endpoints[1]) });
-  sky.setVillage(buildVillage(tracks, from, to));
+  const label = endpointLabel(run);
+  sky.setData({ tasks: tracks, fromLabel: label, toLabel: label, animate });
+  sky.setVillage(buildVillage(tracks, run, run));
+  if (pendingFocus && tracks.some(task => task.id === pendingFocus)) {
+    sky.select(pendingFocus); pendingFocus = null;
+  } else if (animate && previousSelection && tracks.some(task => task.id === previousSelection)) {
+    sky.select(previousSelection);
+  }
 }
 
-// 示例沿用附件的题数和各星状态。时长与步骤只出现在显式示例中。
+// 示例沿用附件的题数和最终星态。时长与步骤只出现在显式示例中。
 function sampleSky() {
   const names = ["工具与交付", "检索与上下文", "规划与审批", "执行与恢复"];
-  const before = ["113120", "121300", "312010", "121130"];
-  const after = ["111120", "111300", "112011", "122110"];
+  const states = ["111120", "111300", "112011", "122110"];
   const status = ["unknown", "passed", "failed", "setup_error"];
-  const project = (code, index, version) => {
+  const project = (code, index) => {
     const state = status[Number(code)];
     if (state === "unknown" || state === "setup_error") return { status: state, seconds: null, steps: [] };
     const steps = [
       { kind: "model", label: "主模型请求", seconds: 1.4 + index % 5 / 4 },
-      { kind: "tool", label: "工具调用", seconds: 0.4 + version / 3 },
+      { kind: "tool", label: "工具调用", seconds: 0.4 + 1 / 3 },
       { kind: "model", label: "继续请求", seconds: 1.1 + index % 7 / 5, error: state === "failed" },
     ];
     return { status: state, steps, seconds: steps.reduce((sum, step) => sum + step.seconds, 0),
@@ -339,26 +287,25 @@ function sampleSky() {
   };
   return names.flatMap((group, groupIndex) => Array.from({ length: 6 }, (_, index) => {
     const order = groupIndex * 6 + index;
-    return { id: "T" + String(order + 1).padStart(2, "0"), title: "示例任务", category: group, group,
-      a: project(before[groupIndex][index], order, 0), b: project(after[groupIndex][index], order, 1) };
+    const result = project(states[groupIndex][index], order);
+    return { id: "T" + String(order + 1).padStart(2, "0"), title: "示例任务", category: group, group, a: result, b: result };
   }));
 }
 
-function sampleRun(tasks, side) {
-  const selected = side === "b";
-  const results = tasks.map(task => ({ task_id: task.id, status: task[side].status }));
-  const attempts = (selected ? [.72, .84] : [2.8, 3.2]).map((seconds, index) => ({
+function sampleRun(tasks) {
+  const results = tasks.map(task => ({ task_id: task.id, status: task.a.status }));
+  const attempts = [.72, .84].map((seconds, index) => ({
     task_id: "sample-task", execution_attempt_id: "sample-execution", request_id: "sample-request-" + index,
     status: "succeeded", observation_status: "finished", first_content_seconds: seconds, prompt_tokens: 250,
-    cached_tokens: selected ? 120 : null, retry_count: index,
+    cached_tokens: 120, retry_count: index,
   }));
   const calls = Array.from({ length: 5 }, (_, index) => {
-    const failed = selected && index === 0;
+    const failed = index === 0;
     return { status: failed ? "failed" : "succeeded", execution_error_type: failed ? "SampleError" : null };
   });
-  // 示例直接用报告原始字段走注册表，故意留下 A 的缓存缺口，覆盖建造、升级和下降三条分支。
+  // 示例和真实报告共用指标注册表，明确标记夹具数据。
   return {
-    source: "benchmark", run_id: "sample-" + side, fixture: true, results,
+    source: "benchmark", run_id: "sample-b", fixture: true, results,
     outcome: {
       selected: results.length,
       passed: results.filter(row => row.status === "passed").length,
@@ -377,23 +324,12 @@ function constellation(task) {
   return "执行与恢复";
 }
 
-function prepareRunChoices() {
+function prepareRuns() {
   const current = dom.source.value;
-  const available = runs.filter(run => run.source === current).sort((left, right) => {
+  sourceRuns = runs.filter(run => run.source === current).sort((left, right) => {
     return (Date.parse(left.created_at) || 0) - (Date.parse(right.created_at) || 0)
       || left.run_id.localeCompare(right.run_id);
   });
-  setRunChoices(available);
-}
-
-function setRunChoices(available) {
-  sourceRuns = available;
-  const options = () => available.map(run => new Option(endpointLabel(run), run.run_id));
-  dom.from.replaceChildren(new Option("无对比运行", ""), ...options());
-  dom.to.replaceChildren(...options());
-  dom.from.selectedIndex = Math.max(0, available.length - 1);
-  dom.to.selectedIndex = available.length - 1;
-  dom["run-choices"].hidden = available.length < 2;
 }
 
 function readNotice(message, error = false) {
@@ -402,6 +338,7 @@ function readNotice(message, error = false) {
   setText(dom.subtitle, message);
   setText(dom["notice-text"], message);
   dom.notice.hidden = false;
+  dom.seedling.hidden = true;
   dom.retry.hidden = !error;
 }
 
@@ -410,27 +347,41 @@ function stopRead() {
   request = null;
 }
 
-async function readSky({ refresh = false, keepPair = false } = {}) {
+const activeRun = new Set(["preparing", "starting", "queued", "running", "collecting", "cancelling", "stopping", "recovering", "waiting_children", "waiting_approval"]);
+const finishedRun = new Set(["finished", "succeeded", "completed", "done", "paused"]);
+function devRunStars(entries, selected) {
+  const definition = entries.find(task => task.id === "DEV-001");
+  return sourceRuns.map(run => {
+    const detail = selected?.run_id === run.run_id ? selected : run;
+    const projected = projectSky(definition ? [definition] : [], detail, detail).tasks[0]?.a;
+    // 分数来自题目结果，星的运行状态来自实际执行回执，两者单独表达。
+    const state = detail.status;
+    const status = activeRun.has(state) ? "running" : finishedRun.has(state) ? "completed" :
+      state === "needs_review" ? "review" : ["failed", "error"].includes(state) ? "failed" : "unknown";
+    const executionLabel = { paused: "本轮结束", cancelled: "已取消", failed: "执行失败", error: "执行失败", interrupted: "已中断" }[state];
+    const scoreState = evaluationScoreStatus(detail);
+    const scoreLabel = finishedRun.has(state) || !["not_scored", "pending"].includes(scoreState)
+      ? evaluationScoreLabel(detail) : null;
+    const result = { ...projected, status, executionLabel, scoreLabel };
+    return { id: run.run_id, runId: run.run_id, title: [endpointLabel(run), run.case_id, run.fixture ? "示例" : null].filter(Boolean).join(" · "),
+      fixture: run.fixture, category: definition?.title, group: "DEV-001 试验", a: result, b: result };
+  });
+}
+
+async function readSky({ refresh = false, animate = false, signalRun = null } = {}) {
   stopRead();
   if (!visible) return;
   if (demo) {
     notice = "";
     dom.retry.hidden = true;
     const tasks = sampleSky();
-    const runs = [sampleRun(tasks, "a"), sampleRun(tasks, "b")];
-    if (!keepPair) setRunChoices(runs);
-    const from = runs.find(run => run.run_id === dom.from.value);
-    const to = runs.find(run => run.run_id === dom.to.value) ?? runs[1];
-    const first = (from ?? to).run_id === "sample-a" ? "a" : "b";
-    const second = to.run_id === "sample-a" ? "a" : "b";
-    setSky(tasks.map(task => ({ ...task, a: task[first], b: task[second] })), from ?? null, to);
+    setSky(tasks, sampleRun(tasks));
     return;
   }
   const active = new AbortController();
   request = active;
   const options = { signal: active.signal };
-  readNotice("正在读取评测产物。");
-  setSky([]);
+  if (!ready) readNotice("正在读取评测产物。");
   try {
     if (refresh || !ready) {
       const [catalogData, runData] = await Promise.all([
@@ -442,19 +393,19 @@ async function readSky({ refresh = false, keepPair = false } = {}) {
       runs = runData.runs;
       ready = true;
     }
-    if (!keepPair) prepareRunChoices();
-    const fromId = dom.from.value;
-    const toId = dom.to.value;
-    const fromRequest = fromId ? evaluationApi("/runs/" + encodeURIComponent(fromId), undefined, options) : null;
-    const toRequest = toId && toId !== fromId ? evaluationApi("/runs/" + encodeURIComponent(toId), undefined, options) : fromRequest;
-    const [from, to] = await Promise.all([fromRequest, toRequest]);
+    prepareRuns();
+    // 日志定位优先，后台刷新尽量保留当前运行，普通进入或换数据源时取最新一笔。
+    const requestedId = signalRun ?? (animate ? selectedRun?.run_id : null);
+    const target = sourceRuns.find(run => run.run_id === requestedId) ?? sourceRuns.at(-1);
+    const run = target ? await evaluationApi("/runs/" + encodeURIComponent(target.run_id), undefined, options) : null;
     if (active.signal.aborted) return;
     const entries = catalog.filter(task => task.source === dom.source.value)
       .map(task => ({ ...task, group: constellation(task) }));
-    const result = projectSky(entries, from, to);
+    const tasks = dom.source.value === "dev001" ? devRunStars(entries, run) :
+      run ? projectSky(entries, run, run).tasks : [];
     notice = "";
     dom.retry.hidden = true;
-    setSky(result.tasks, from, to);
+    setSky(tasks, run, animate);
   } catch (error) {
     if (!active.signal.aborted) readNotice(error.message, true);
   } finally {
@@ -462,65 +413,121 @@ async function readSky({ refresh = false, keepPair = false } = {}) {
   }
 }
 
-dom.source.addEventListener("change", () => readSky());
-for (const select of [dom.from, dom.to]) select.addEventListener("change", () => readSky({ keepPair: true }));
-dom.retry.addEventListener("click", () => readSky({ refresh: true }));
-dom.demo.addEventListener("click", () => {
-  demo = !demo;
-  dom.source.disabled = demo;
-  setText(dom.demo, demo ? "关闭示例" : "显示示例");
-  dom.demo.setAttribute("aria-pressed", String(demo));
+function choiceItems(select) {
+  return [...select.options].map(option => ({
+    label: option.textContent, checked: option.selected,
+    action: () => {
+      select.value = option.value;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    },
+  }));
+}
+dom.source.addEventListener("change", () => {
+  pendingFocus = null;
+  if (demo) setDemo(false);
   readSky();
 });
-dom.task.addEventListener("change", () => sky.select(dom.task.value || null));
-dom["task-list"].addEventListener("toggle", () => {
-  if (!dom["task-list"].open && dom.task.value) sky.select(null);
-  if (dom["task-list"].open) dom["data-options"].open = false;
+dom["data-options"].onclick = () => openChoice(dom["data-options"], "星图数据源", [
+  ...choiceItems(dom.source).map(item => ({ ...item, checked: !demo && item.checked })),
+  { label: demo ? "关闭示例" : "显示示例", checked: demo, toggle: true, action: () => dom.demo.click() },
+]);
+dom.retry.addEventListener("click", () => readSky({ refresh: true }));
+function setDemo(enabled) {
+  demo = enabled;
+  setText(dom.demo, demo ? "关闭示例" : "显示示例");
+  dom.demo.setAttribute("aria-pressed", String(demo));
+}
+dom.demo.addEventListener("click", () => {
+  pendingFocus = null;
+  setDemo(!demo);
+  readSky();
 });
-dom["data-options"].addEventListener("toggle", () => {
-  if (dom["data-options"].open) dom["task-list"].open = false;
-});
-dom.range.addEventListener("input", () => {
-  pause();
-  setProgress(Number(dom.range.value) / 1000);
-});
-dom.play.addEventListener("click", () => {
-  if (playing) {
-    pause();
-    return;
-  }
-  if (progress >= 1) direction = -1;
-  if (progress <= 0) direction = 1;
-  playing = true;
-  setText(dom.play, "❚❚");
-  dom.play.setAttribute("aria-pressed", "true");
-  dom.play.setAttribute("aria-label", "暂停运行切换");
-  animation = requestAnimationFrame(playFrame);
-});
-reducedMotion.addEventListener("change", () => {
-  if (reducedMotion.matches) pause();
-  updateTimeline();
-});
+dom["task-trigger"].onclick = () => openChoice(dom["task-trigger"], "查看任务", [
+  ...tracks.map(task => ({ label: task.runId ? task.title : task.id + " · " + task.title,
+    detail: statusLabel[task.a?.status],
+    action: () => { sky.select(task.id); activateTask(task, true); },
+  })),
+  { label: "村庄指标", action: () => { sky.select(null); activateTask(null); } },
+]);
+dom["task-close"].onclick = () => dom["task-list"].close();
+dom["task-list"].addEventListener("close", () => { if (visible) dom["task-trigger"].focus(); });
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) {
-    pause();
-    showGroundHover(null);
-  }
+  if (document.hidden) showGroundHover(null);
   sky.setActive(visible && !document.hidden);
+});
+
+export function bindLog(mark, open) { markLog = mark; openLogRun = open; }
+export function highlightRun(id) {
+  if (demo) return;
+  // DEV-001 星的身份就是运行 ID；历史题集的任务星属于当前运行。
+  const taskId = tracks.some(task => task.id === id) ? id :
+    id && selectedRun?.run_id === id ? tracks[0]?.id : null;
+  sky.highlight(taskId);
+}
+export function focusRun(run) {
+  const id = run?.run_id;
+  if (!id) return;
+  setDemo(false);
+  if (run.source && Array.from(dom.source.options).some(option => option.value === run.source)) dom.source.value = run.source;
+  pendingFocus = dom.source.value === "dev001" ? id : null;
+  readSky({ refresh: true, signalRun: id });
+}
+export function refresh() { return readSky({ refresh: true, animate: true }); }
+
+function showFirstResult() {
+  if (!pendingGrowth || demo || !visible || dom.source.value !== "dev001") return;
+  pendingGrowth = false;
+  growing = true;
+  dom.seedling.hidden = false;
+  setText(dom["notice-text"], "首轮真实评测已结束");
+  dom.notice.hidden = false;
+  growSeedling(seedling);
+  clearTimeout(seedlingTimer);
+  seedlingTimer = setTimeout(() => {
+    growing = false;
+    if (tracks.length) { dom.seedling.hidden = true; dom.notice.hidden = true; }
+  }, reducedMotion.matches ? 200 : 850);
+}
+
+// 连接恢复或真实运行/评分状态改变才拉取星图。示例视图只接受显式交互。
+subscribeWorld("evaluation", (fact, previous) => {
+  if (!fact) return;
+  const justFinished = fact.runs.find(run => run.source === "dev001" &&
+    (finishedRun.has(run.status) || ["failed", "error"].includes(run.status)) &&
+    previous?.runs.some(old => old.runId === run.runId && activeRun.has(old.status)));
+  lastRealCompletion = justFinished?.runId ?? lastRealCompletion ?? fact.latestCompleted?.runId;
+  if (justFinished) {
+    if (!previous.latestCompleted) pendingGrowth = true;
+    pendingFocus = justFinished.runId;
+    if (visible) {
+      if (!demo) dom.source.value = "dev001";
+      showFirstResult();
+    }
+  }
+  if (visible && !demo && (!previous || fact.runs.length !== previous.runs.length ||
+    fact.runs.some((run, index) => {
+      const prior = previous.runs[index];
+      return run.status !== prior?.status || run.runId !== prior?.runId || run.score_status !== prior?.score_status;
+    }))) {
+    readSky({ refresh: true, animate: true, signalRun: pendingFocus });
+  }
 });
 
 export function open() {
   if (visible) return;
   visible = true;
   sky.setActive(!document.hidden);
-  readSky({ refresh: true });
+  if (!demo && dom.source.value === "dev001" && !pendingFocus) pendingFocus = lastRealCompletion;
+  if (!demo && pendingFocus) dom.source.value = "dev001";
+  showFirstResult();
+  readSky({ refresh: true, signalRun: pendingFocus });
 }
 
 export function close() {
   if (!visible) return;
   visible = false;
   stopRead();
-  pause();
+  if (dom["task-list"].open) dom["task-list"].close();
   showGroundHover(null);
   sky.setActive(false);
 }

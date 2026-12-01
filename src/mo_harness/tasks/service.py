@@ -246,7 +246,7 @@ class TaskService:
             for event in events:
                 event["payload"] = json.loads(event.pop("payload_json"))
         # 释放读事务后计算，不持有数据库连接遍历或执行外部活动。
-        return build_report(tasks, runs, tools, events)
+        return build_report(tasks, runs, tools, events, task_id=task_id)
 
     def read_audit(self, session_id, task_id, *, child_id=None, after_seq=0):
         # 只投影审计字段，原工具输入、审批正文、自由文本及输出保留在执行记录中。

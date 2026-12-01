@@ -1,14 +1,19 @@
+import { canvasAlpha, canvasColor } from "../theme-tokens.js";
+import { penScale, tracePen } from "./pen.js";
+
+const tone = paint => typeof paint === "string" ? canvasColor(paint)
+  : paint?.token ? canvasAlpha(paint.token, paint.opacity) : paint;
+
 // 笔触在地物的局部坐标中绘制，位置、比例和透明度由场景投影提供。
 export function ink(ctx, outline, fill = null, color = null, width = 1) {
-  ctx.beginPath();
-  outline(ctx);
+  tracePen(ctx, outline);
   if (fill) {
-    ctx.fillStyle = fill;
+    ctx.fillStyle = tone(fill);
     ctx.fill();
   }
   if (color) {
-    ctx.strokeStyle = color;
-    ctx.lineWidth = width;
+    ctx.strokeStyle = tone(color);
+    ctx.lineWidth = width * penScale("--world-pen-width");
     ctx.stroke();
   }
 }
@@ -24,10 +29,10 @@ export function local(ctx, thing, draw) {
   ctx.restore();
 }
 
-export function light(ctx, x, y, radius, color, alpha) {
+export function light(ctx, x, y, radius, token, alpha) {
   const gradient = ctx.createRadialGradient(x, y, 0, x, y, radius);
-  gradient.addColorStop(0, `rgba(${color},${alpha})`);
-  gradient.addColorStop(1, `rgba(${color},0)`);
+  gradient.addColorStop(0, canvasAlpha(token, alpha));
+  gradient.addColorStop(1, canvasAlpha(token, 0));
   ctx.fillStyle = gradient;
   ctx.fillRect(x - radius, y - radius, radius * 2, radius * 2);
 }
@@ -35,23 +40,24 @@ export function light(ctx, x, y, radius, color, alpha) {
 export function shade(ctx, radius, alpha = .55) {
   ctx.save();
   ctx.scale(1, .19);
-  light(ctx, 0, 0, radius, "3,9,12", alpha);
+  light(ctx, 0, 0, radius, "shadow", alpha);
   ctx.restore();
 }
 
 export function tint(ctx, start, end, colors) {
   const gradient = ctx.createLinearGradient(...start, ...end);
-  colors.forEach((color, i) => gradient.addColorStop(i / (colors.length - 1), color));
+  colors.forEach((color, i) => gradient.addColorStop(i / (colors.length - 1), canvasColor(color)));
   return gradient;
 }
 
 // 用偏斜的二次曲线画窗和补丁，边线复用同一轮廓。
 export function pane(ctx, x, y, w, h, fill, color = null) {
+  const jitter = penScale("--world-pen-jitter");
   ink(ctx, g => {
-    g.moveTo(x, y + .7);
-    g.quadraticCurveTo(x + w * .47, y - .7, x + w, y);
-    g.quadraticCurveTo(x + w + .7, y + h * .64, x + w - .2, y + h);
-    g.quadraticCurveTo(x + w * .53, y + h - .4, x - .2, y + h + .5);
+    g.moveTo(x, y + jitter);
+    g.quadraticCurveTo(x + w * .47, y - jitter, x + w, y);
+    g.quadraticCurveTo(x + w + jitter, y + h * .64, x + w - .28 * jitter, y + h);
+    g.quadraticCurveTo(x + w * .53, y + h - .56 * jitter, x - .28 * jitter, y + h + .71 * jitter);
     g.closePath();
   }, fill, color, .75);
 }
@@ -73,11 +79,11 @@ export function mossOn(ctx, x, y, spread, amount) {
   for (let i = 0; i < 4; i++) {
     const px = x + (i - 1.5) * spread * .46;
     const py = y - Math.sin(i * 2.4 + .4) * 2.5;
-    leaf(ctx, px, py, 3 + i % 2 * 1.8, i % 2 ? "#647650" : "#405745", i - 1);
+    leaf(ctx, px, py, 3 + i % 2 * 1.8, i % 2 ? "leaf" : "leaf-shadow", i - 1);
   }
   ink(ctx, g => {
     g.moveTo(x - spread * .4, y);
     g.quadraticCurveTo(x - spread * .5, y - 8, x - spread * .15, y - 13);
-  }, null, "#7c825c", .8);
+  }, null, "leaf-light", .8);
   ctx.restore();
 }

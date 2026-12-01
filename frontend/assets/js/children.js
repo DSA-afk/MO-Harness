@@ -63,9 +63,13 @@ function childStatus(run) {
 }
 function syncChildBadge(run) {
   if (!run.badge) return;
-  run.badge.querySelector("span").textContent = childStatus(run);
-  run.badge.setAttribute("aria-expanded", String(selectedChild === run.run_id));
-  run.badge.setAttribute("aria-label", `${run.agent}，${childStatus(run)}，查看子会话`);
+  const status = childStatus(run), selected = selectedChild === run.run_id;
+  run.badge.querySelector("span").textContent = status;
+  run.badge.setAttribute("aria-expanded", String(selected));
+  run.badge.setAttribute("aria-label", `${run.agent}，${status}，查看子会话`);
+  // 窄窗口会收起主日志，打开的子会话仍在自己的标题中显示同一状态。
+  const heading = $("child-status");
+  if (selected && heading.textContent !== status) heading.textContent = status;
 }
 function registerChild(data) {
   if (!data.run_id) return;

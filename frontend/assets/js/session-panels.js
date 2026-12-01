@@ -1,4 +1,4 @@
-import { $, el, fmt, label } from "./dom.js";
+import { $, el, fmt } from "./dom.js";
 import { renderMarkdown } from "./markdown.js";
 import { contextTrigger } from "./menus.js";
 import { scene } from "./scene.js";
@@ -52,35 +52,50 @@ function setUsage(u) {
   if (scene) scene.setCore();
 }
 
+function extensionStatus(text, tone = "") {
+  const status = el("span", "extension-status", text);
+  status.dataset.tone = tone;
+  return status;
+}
+
 function setMcp(rows) {
+  const services = rows || [];
   const list = $("mcp"); list.replaceChildren();
-  (rows || []).forEach((s) => {
-    const li = el("li"); li.title = s.error || `${s.name}：${label(s.state)}`;
-    li.append(el("i", "dot" + (s.state === "failed" ? " bad" : s.state === "running" ? " run" : "")), el("span", null, s.name),
-      el("small", null, `${s.tools} 个工具 · ${s.state === "failed" ? "连接失败" : s.transport}`));
-    if (s.state === "failed" && s.error) li.append(el("div", "service-error", s.error));
+  for (const s of services) {
+    const failed = s.state === "failed", connected = s.state === "running";
+    const li = el("li");
+    const service = el("div", "extension-item-name");
+    service.append(el("strong", null, s.name), el("span", "extension-item-meta", `${s.transport} · ${s.tools} 个工具`));
+    li.append(service, extensionStatus(failed ? "连接失败" : connected ? "已连接" : "未连接", failed ? "error" : connected ? "success" : ""));
+    if (failed && s.error) li.append(el("div", "service-error", s.error));
     list.append(li);
-  });
-  if (!rows || !rows.length) list.append(el("li", "empty", "当前会话未接入 MCP 服务。"));
-  const up = (rows || []).filter((s) => s.state !== "failed").length, tools = (rows || []).reduce((a, s) => a + s.tools, 0), bad = (rows || []).length - up;
-  const sum = $("mcpsum"); sum.replaceChildren(`${up} 个可用 · ${tools} 个工具`);
+  }
+  $("extension-mcp-empty").hidden = !!services.length;
+  const up = services.filter(s => s.state === "running").length;
+  const bad = services.filter(s => s.state === "failed").length;
+  const sum = $("mcpsum"); sum.replaceChildren();
+  if (services.length) sum.append(`${services.length} 个服务 · ${up} 个已连接`);
   if (bad) { sum.append(" · "); sum.append(el("span", "w", `${bad} 个失败`)); }
 }
 // 主会话优先显示待确认状态，再显示执行状态；子 Agent 取自事件维护的 Map。
 function drawAgents() {
   const list = $("agents"); list.replaceChildren();
+  $("extension-agents-empty").hidden = agents.size > 0;
   const waiting = approvals.length > 0;
-  const main = el("li"); main.append(el("i", "dot" + (waiting ? " you" : conversation.busy ? " run" : "")), el("span", null, "主会话"), el("small", null, waiting ? "待确认" : conversation.busy ? "执行中" : "空闲"));
+  const main = el("li");
+  main.append(el("strong", "extension-item-name", "主会话"),
+    extensionStatus(waiting ? "待确认" : conversation.busy ? "执行中" : "空闲", waiting ? "warning" : conversation.busy ? "active" : ""));
   list.append(main);
-  let running = conversation.busy ? 1 : 0;
-  for (const [name, a] of agents) {
-    if (a.state === "working") running++;
-    const li = el("li"); li.append(el("i", "dot" + (a.state === "working" ? " run" : " ok")), el("span", null, name), el("small", null, a.note));
+  let running = 0;
+  for (const [runId, a] of agents) {
+    const working = a.state === "working";
+    if (working) running++;
+    // 运行 ID 用于辨认同名的子 Agent，列表主文字使用真实名称。
+    const li = el("li"); li.title = runId;
+    li.append(el("strong", "extension-item-name", a.note || runId), extensionStatus(working ? "执行中" : "已结束", working ? "active" : ""));
     list.append(li);
   }
-  const sum = $("agentsum"); sum.replaceChildren();
-  if (waiting) { sum.append(el("span", "g", "1 项待确认")); sum.append(" · "); }
-  sum.append(`${running} 个执行中`);
+  $("agentsum").textContent = agents.size ? `${agents.size} 个子 Agent · ${running} 个执行中` : "";
   if (scene) scene.setAgents();
 }
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -9,6 +10,8 @@ import re
 import sqlite3
 import sys
 import tomllib
+from collections.abc import Callable
+from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import Lock
@@ -16,8 +19,9 @@ from threading import Lock
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import UUID4, Field
 
-from mo_harness.config import ConfigError, api_key_for, load_models, load_secrets, load_settings
+from mo_harness.config import ConfigError, ModelSpec, api_key_for, load_settings
 from mo_harness.evaluation import dev001_trial
+from mo_harness.evaluation.dev001_metrics import build_dev001_metrics
 from mo_harness.interfaces.web.task_api import Limits, authorize_local
 from mo_harness.storage.database import Database, DatabaseError
 from mo_harness.storage.task_store import TaskStoreError
@@ -34,30 +38,14 @@ _DEV_CASE = {
     "description": "阅读冻结源码，解释查询结果、归属判断和执行边界。",
 }
 _DONE = {"paused", "succeeded", "failed", "cancelled", "needs_review"}
+_SCORE_DONE = {"scored", "skipped", "needs_review"}
 
 
 class EvaluationSubmission(Limits):
     # 浏览器把 UUID 按 JSON 字符串提交；其余字段继续按原契约严格校验。
     request_key: UUID4 = Field(strict=False)
     model: str = Field(min_length=1, max_length=200)
-
-
-def _configured_models():
-    # 从工作台同一套配置读取；接口只公开配置齐全的模型名。
-    if os.name != "nt":
-        return {}
-    try:
-        specs, secrets = load_models(), load_secrets()
-    except (ConfigError, OSError, ValueError):
-        return {}
-    available = {}
-    for name, spec in specs.items():
-        try:
-            api_key_for(spec, secrets)
-        except ConfigError:
-            continue
-        available[name] = spec
-    return available
+    judge_model: str | None = Field(default=None, min_length=1, max_length=200)
 
 
 def _artifact(path: Path, *, directory: bool = False) -> bool:
@@ -119,6 +107,173 @@ def _fixture(model) -> bool:
 def _public_text(value) -> str | None:
     # 保留原始失败文字，只遮蔽报告中带引号的本地绝对路径。
     return _LOCAL_PATH.sub(r"\1<本地路径>\1", value) if isinstance(value, str) else None
+
+
+def _score_details(control: Path, protocol: dict, *, detail: bool, answer: str | None) -> dict:
+    scorer = protocol.get("scorer")
+    if not isinstance(scorer, dict):
+        return {"status": "not_scored"}
+    started = _json(control / "score-request.json") or {}
+    saved = _json(control / "score.json")
+    if saved is None:
+        return {
+            "status": "grading" if started else "pending",
+            "model": scorer.get("model"), "started_at": started.get("started_at"),
+        }
+    # 评分必须与原试验及答卷配对，历史记录的 GET 不发起或重试收费请求。
+    identity = ("run_id", "trial_id")
+    versions = ("rubric_version", "scorer_version", "model", "model_config_sha256")
+    if (
+        not all(saved.get(key) == protocol.get(key) for key in identity)
+        or not all(saved.get(key) == scorer.get(key) for key in versions)
+        or saved.get("status") not in _SCORE_DONE
+        or answer is None
+        or saved.get("answer_sha256") != hashlib.sha256(answer.encode("utf-8")).hexdigest()
+    ):
+        return {"status": "needs_review", "error_code": "score_identity_mismatch"}
+    public = _scalars(saved, ("status", "model", "rubric_version", "scorer_version",
+                              "earned", "possible", "passed", "started_at", "finished_at", "error_code"))
+    if detail:
+        usage = saved.get("usage")
+        public["usage"] = _scalars(usage, ("requests", "prompt_tokens", "completion_tokens", "total_tokens", "cached_tokens")) if isinstance(usage, dict) else None
+        for name, fields in (
+            ("items", ("id", "label", "score", "max_score", "reason")),
+            ("checks", ("id", "label", "status", "reason")),
+        ):
+            public[name] = []
+            for row in _rows(saved.get(name)):
+                item = _scalars(row, fields)
+                item["reason"] = _public_text(item.get("reason"))
+                evidence = row.get("evidence")
+                if name == "items" and isinstance(evidence, list):
+                    item["evidence"] = [_public_text(quote) for quote in evidence if isinstance(quote, str)]
+                public[name].append(item)
+    return public
+
+
+def _score_summary(run: dict, score: dict) -> None:
+    run.update(score_status=score.get("status"), score_earned=score.get("earned"),
+               score_possible=score.get("possible"))
+
+
+def _trial_billing(control: Path, protocol: dict) -> dict | None:
+    billing = _json(control / "billing.json") or {}
+    # 只有完全对应本次试验的账单记录才能作为真实费用。
+    return billing if all(billing.get(key) == protocol.get(key) for key in ("run_id", "trial_id")) else None
+
+
+def _whole_run_cost(metrics: dict) -> dict | None:
+    cost, scoring = metrics["cost"], metrics["scoring_cost"]
+    if cost["status"] == "actual" and cost["scope"] == "whole_run":
+        return cost
+    if cost["status"] != "estimated":
+        return None
+    if scoring.get("reason") == "no_scoring_model_requests":
+        return cost
+    if scoring["status"] == "estimated" and scoring["currency"] == cost["currency"]:
+        return {**cost, "amount": cost["amount"] + scoring["amount"]}
+    return None
+
+
+_COMPARISON_FIELDS = (
+    "case_id", "case_version", "source_revision", "input_files", "runtime_files",
+    "limits", "scorer", "tools_allowed", "retry_policy", "isolation", "python", "platform", "dependencies",
+)
+
+
+def _comparisons(root: Path, reference: dict) -> list[dict]:
+    # 只用具备相同题源、运行器、限额和评委的归档；同一模型 ID 的配置差异也分开。
+    if not all(reference.get(key) is not None for key in _COMPARISON_FIELDS):
+        return []
+    reference_model = reference.get("model") or {}
+    reference_fixture = _fixture(reference_model.get("id")) if isinstance(reference_model, dict) else False
+    groups = {}
+    for directory in _children(root):
+        control = directory / "trial" / "control"
+        if not _artifact(control, directory=True):
+            continue
+        protocol = _json(control / "protocol.json") or {}
+        if protocol.get("run_id") != directory.name or any(
+            protocol.get(key) != reference[key] for key in _COMPARISON_FIELDS
+        ):
+            continue
+        outcome = _json(control / "outcome.json") or {}
+        finished = _json(directory / "launcher-result.json") or {}
+        if not finished:
+            continue
+        model = protocol.get("model")
+        if not isinstance(model, dict) or not isinstance(model.get("id"), str) or _fixture(model["id"]) != reference_fixture:
+            continue
+        key = hashlib.sha256(json.dumps(model, sort_keys=True).encode("utf-8")).hexdigest()
+        group = groups.setdefault(key, {"label": model["id"], "runs": 0, "scored": 0,
+                                        "passed": 0, "failed_execution": 0, "grading_needs_review": 0,
+                                        "unverified": 0, "tokens": [], "seconds": [], "costs": []})
+        group["runs"] += 1
+        if outcome.get("runtime_unchanged") is not True or outcome.get("input_unchanged") is not True:
+            # 保留程序或输入发生漂移的尝试数，不把其成绩及观测混入同条件均值。
+            group["unverified"] += 1
+            continue
+        execution = outcome.get("execution") or {}
+        execution_ok = (
+            execution.get("worker_returncode") == 0
+            and execution.get("task_status") in {"paused", "succeeded"}
+            and outcome.get("answer_present") is True
+            and outcome.get("input_unchanged") is True
+            and not outcome.get("report_error_type")
+        )
+        if not execution_ok:
+            group["failed_execution"] += 1
+        score = _score_details(control, protocol, detail=True, answer=_text(control / "answer.txt"))
+        if score.get("status") == "scored":
+            group["scored"] += 1
+            group["passed"] += int(score.get("passed") is True)
+        elif score.get("status") in {"pending", "grading", "needs_review"}:
+            group["grading_needs_review"] += 1
+        report = _json(control / "report.json") or {}
+        budget = report.get("budget") or {}
+        settled = budget.get("settled_tokens_known")
+        if type(settled) is int and budget.get("unsettled_reserved_tokens") == 0:
+            group["tokens"].append(settled)
+        metrics = build_dev001_metrics(
+            report, requested_at=protocol.get("requested_at"), completed_at=finished.get("completed_at"),
+            pricing=protocol.get("pricing"), actual_cost=_trial_billing(control, protocol),
+            score_usage=_score_usage(score), score_pricing=protocol.get("judge_pricing"),
+        )
+        seconds = metrics["timing"].get("end_to_end_seconds")
+        if seconds is not None:
+            group["seconds"].append(seconds)
+        cost = _whole_run_cost(metrics)
+        if cost is not None:
+            group["costs"].append(cost)
+
+    totals = {}
+    for group in groups.values():
+        totals[group["label"]] = totals.get(group["label"], 0) + 1
+    for key, group in groups.items():
+        if totals[group["label"]] > 1:
+            group["label"] += f" · {key[:8]}"
+        tokens, seconds = group.pop("tokens"), group.pop("seconds")
+        costs = group.pop("costs")
+        currencies = {cost["currency"] for cost in costs}
+        # 成功数为零、币种不一致或漏成本时无法给出每次通过的完整费用。
+        cost_per_pass = None
+        if group["passed"] and len(costs) == group["runs"] and len(currencies) == 1:
+            cost_per_pass = {
+                "amount": sum(cost["amount"] for cost in costs) / group["passed"], "currency": next(iter(currencies)),
+                "status": "actual" if all(cost["status"] == "actual" for cost in costs) else "estimated",
+            }
+        group.update(
+            avg_tokens=sum(tokens) / len(tokens) if tokens else None,
+            avg_end_to_end_seconds=sum(seconds) / len(seconds) if seconds else None,
+            tokens_coverage=len(tokens), timing_coverage=len(seconds),
+            cost_per_pass=cost_per_pass, cost_coverage=len(costs),
+        )
+    return sorted(groups.values(), key=lambda row: row["label"])
+
+
+def _score_usage(score: dict) -> dict | None:
+    usage = score.get("usage")
+    return {**usage, "model": score.get("model")} if isinstance(usage, dict) else None
 
 
 def _catalog(cwd: Path, benchmark: Path) -> list[dict]:
@@ -199,7 +354,10 @@ def _benchmark_run(directory: Path, *, detail: bool) -> dict | None:
     return run
 
 
-def _dev_run(directory: Path, protocol: dict, *, detail: bool) -> dict | None:
+def _dev_run(
+    directory: Path, protocol: dict, *, detail: bool,
+    receipt: dict | None = None, finished: dict | None = None,
+) -> dict | None:
     # 试验 ID 可以不同于目录名。只从指定根目录内发现协议，并用协议配对会话、任务。
     control = directory / "control"
     run_id, session_id, task_id = (protocol.get(key) for key in ("run_id", "session_id", "task_id"))
@@ -225,13 +383,21 @@ def _dev_run(directory: Path, protocol: dict, *, detail: bool) -> dict | None:
         except (DatabaseError, sqlite3.Error, OSError):
             # 数据库未保留或无法打开时，可读取同一会话任务的已保存报告。
             report = None
-    if detail and report is None:
+    if detail:
         recorded = _json(control / "report.json")
         if recorded and any(
             row.get("task_id") == task_id and row.get("session_id") == session_id
             for row in _rows(recorded.get("tasks"))
         ):
-            report = recorded
+            if report is None:
+                report = recorded
+            else:
+                # 题目专属的工具判断在试验收尾固定；通用动态报告保留当前采集事实。
+                recorded_tools = recorded.get("tools")
+                if isinstance(recorded_tools, dict) and "assessments" in recorded_tools and "correctness" in recorded_tools:
+                    report["tools"].update({key: recorded_tools[key] for key in ("assessments", "correctness")})
+                elif isinstance(recorded_tools, dict) and "assessment_error_type" in recorded_tools:
+                    report["tools"]["assessment_error_type"] = recorded_tools["assessment_error_type"]
 
     status = task.status.value if task is not None else execution.get("task_status") or "unknown"
     created_at = task.created_at.isoformat() if task is not None else protocol.get("created_at")
@@ -240,10 +406,35 @@ def _dev_run(directory: Path, protocol: dict, *, detail: bool) -> dict | None:
         "case_id": _DEV_CASE["id"], "model": model, "fixture": _fixture(model),
         "status": status, "revision": protocol.get("source_revision"),
     }
+    answer = _text(control / "answer.txt") if detail or protocol.get("scorer") else None
+    score = _score_details(control, protocol, detail=detail, answer=answer)
+    _score_summary(run, score)
+    collected_at = raw_outcome.get("collected_at") if execution else None
+    if collected_at:
+        run["execution_collected"] = True
     if detail:
+        timing = {
+            "limits": protocol.get("limits"),
+            "requested_at": (receipt or {}).get("created_at") or protocol.get("requested_at"),
+            "collected_at": collected_at,
+            "scoring_started_at": score.get("started_at"),
+            "scoring_finished_at": score.get("finished_at"),
+            "completed_at": (finished or {}).get("completed_at"),
+        }
+        metrics = build_dev001_metrics(
+            report, **timing, outcome=raw_outcome if execution else None,
+            launcher_error_type=None if collected_at else (finished or {}).get("error_type"),
+            pricing=protocol.get("pricing"),
+            actual_cost=_trial_billing(control, protocol), tools_allowed=protocol.get("tools_allowed"),
+            score_usage=_score_usage(score), score_pricing=protocol.get("judge_pricing"),
+        )
+        termination = metrics.get("termination") or {}
+        scored = score.get("status") == "scored"
         run.update(
             task={"task_id": task_id, "status": status},
             report=report,
+            score=score,
+            metrics=metrics,
             protocol=_scalars(protocol, ("run_id", "trial_id", "case_id", "case_version",
                                          "data_use", "source_revision", "created_at")),
             outcome={
@@ -251,15 +442,18 @@ def _dev_run(directory: Path, protocol: dict, *, detail: bool) -> dict | None:
                                          "input_unchanged", "runtime_unchanged", "answer_present")),
                 "execution": _scalars(execution, ("task_id", "task_status", "worker_returncode")),
             },
-            answer=_public_text(_text(control / "answer.txt")),
-            # 运行结论仅描述执行本身；尚未独立评分时，星图得分和总耗时保持未知。
-            results=[{"task_id": _DEV_CASE["id"], "status": "unknown", "duration_seconds": None,
-                      "failure_reason": None}],
+            answer=_public_text(answer),
+            results=[{"task_id": _DEV_CASE["id"],
+                      "status": ("passed" if score.get("passed") else "failed") if scored else "unknown",
+                      "duration_seconds": metrics["timing"].get("execution_end_to_end_seconds"),
+                      "failure_reason": termination.get("label") if status == "failed" else None}],
         )
     return run
 
 
-def evaluation_router(*, cwd: Path, token: str, origins: set[str]) -> APIRouter:
+def evaluation_router(
+    *, cwd: Path, token: str, origins: set[str], model_specs: Callable[[], dict[str, ModelSpec]],
+) -> APIRouter:
     cwd = cwd.resolve()
     benchmark = cwd / "docs" / "career-audit" / "2026-11-17" / "benchmark"
     dev_root = cwd / ".local" / "evaluations" / "runs"
@@ -285,7 +479,7 @@ def evaluation_router(*, cwd: Path, token: str, origins: set[str]) -> APIRouter:
         # 先读收尾标记再读产物，避免同一次轮询把旧快照当成已收尾结果。
         trial = directory / "trial"
         protocol = _json(trial / "control" / "protocol.json") or {}
-        run = _dev_run(trial, protocol, detail=detail) if protocol.get("run_id") == run_id else None
+        run = _dev_run(trial, protocol, detail=detail, receipt=receipt, finished=finished) if protocol.get("run_id") == run_id else None
         if run is None:
             model = receipt["request"].get("model")
             run = {
@@ -293,26 +487,45 @@ def evaluation_router(*, cwd: Path, token: str, origins: set[str]) -> APIRouter:
                 "model": model, "fixture": _fixture(model), "created_at": receipt.get("created_at"),
                 "status": "starting", "revision": dev001_trial.REVISION,
             }
+            _score_summary(run, {"status": "pending" if receipt.get("judge_spec") else "not_scored"})
+            if detail:
+                run["metrics"] = build_dev001_metrics(
+                    None, limits=receipt["request"], requested_at=receipt.get("created_at"),
+                    completed_at=(finished or {}).get("completed_at"),
+                    launcher_error_type=(finished or {}).get("error_type"),
+                )
 
-        # SQLite 任务可能先结束；等启动器确认答卷和报告的收尾再停止前端轮询。
+        # 已收齐的执行产物可先显示，评分仍由独立状态继续轮询。
         status = run["status"]
+        collected = run.pop("execution_collected", False)
+        score_waiting = run.get("score_status") in {"pending", "grading"}
+        if (finished is not None or not active) and score_waiting:
+            score = {"status": "needs_review", "error_code": "scoring_incomplete"}
+            _score_summary(run, score)
+            if detail:
+                run["score"] = score
         if finished is not None:
-            if finished.get("exit_code") != 0 and status not in {"cancelled", "needs_review"}:
+            # 候选执行已收尾时，评分进程的故障不能覆盖已保存的成功执行。
+            if finished.get("error_type") and collected and status in _DONE:
+                run["message"] = "执行产物已保存，评分收尾需要核对。"
+            elif finished.get("exit_code") != 0 and status not in {"cancelled", "needs_review"}:
                 run.update(status="failed", message="试验未完成，请查看已保存的执行报告。")
                 if finished.get("error_type"):
                     run["message"] = "试验启动或收尾失败，诊断保存在本次试验目录。"
             elif status not in _DONE:
                 run.update(status="needs_review", message="启动器已退出，试验终态需核对。")
         elif active:
-            if status in _DONE:
+            if status in _DONE and not collected:
                 run["status"] = "collecting"
-        else:
+        elif not collected:
             # 服务重启或启动器异常退出后没有收尾证据。保留提交身份，不重发模型请求。
             run.update(status="needs_review", message="缺少启动器收尾记录，请刷新核对原试验。")
         if detail:
             run["configuration"] = _scalars(
-                receipt["request"], ("model", "max_requests", "token_limit", "timeout"),
+                receipt["request"], ("model", "judge_model", "max_requests", "token_limit", "timeout"),
             )
+            if finished and protocol.get("run_id") == run_id:
+                run["comparisons"] = _comparisons(dev_root, protocol)
         return run
 
     def records(run_id: str | None = None):
@@ -337,17 +550,24 @@ def evaluation_router(*, cwd: Path, token: str, origins: set[str]) -> APIRouter:
 
     @router.get("/context")
     def context():
-        specs = _configured_models()
+        # 与会话下拉使用同一份候选及顺序；凭证在提交时单独校验。
+        models = list(model_specs())
         default_model = None
-        if specs:
+        if models:
             try:
                 selected = load_settings().default_model
             except (ConfigError, OSError, ValueError):
                 selected = None
-            default_model = selected if selected in specs else next(iter(specs))
+            default_model = selected if selected in models else models[0]
+        message = ""
+        if os.name != "nt":
+            message = "启动 DEV-001 需要 Windows。"
+        elif not models:
+            message = "当前没有可选模型，请刷新会话模型列表。"
         return {
-            "available": bool(specs), "message": "启动 DEV-001 需要 Windows 和已配置凭证的模型。",
-            "case": _DEV_CASE, "models": list(specs), "default_model": default_model,
+            "available": not message, "message": message,
+            "case": _DEV_CASE, "models": models, "default_model": default_model,
+            "default_judge_model": default_model,
             "sources": [
                 {"id": "benchmark", "label": "基准目录", "available": _artifact(benchmark / "tasks.json")},
                 {"id": "legacy", "label": "旧题集", "available": _artifact(cwd / "evals" / "cases.toml")},
@@ -367,7 +587,7 @@ def evaluation_router(*, cwd: Path, token: str, origins: set[str]) -> APIRouter:
     def submit(body: EvaluationSubmission):
         run_id = body.request_key.hex
         directory = dev_root / run_id
-        parameters = body.model_dump(mode="json")
+        parameters = body.model_dump(mode="json", exclude_none=True)
         with launch_lock:
             try:
                 if dev_root.resolve() != dev_root or directory.resolve() != directory:
@@ -379,9 +599,23 @@ def evaluation_router(*, cwd: Path, token: str, origins: set[str]) -> APIRouter:
                 else:
                     if directory.exists():
                         raise HTTPException(503, "原提交的登记尚未确认，请保留提交键")
-                    spec = _configured_models().get(body.model)
+                    if os.name != "nt":
+                        raise HTTPException(400, "启动 DEV-001 需要 Windows")
+                    candidates = model_specs()
+                    spec = candidates.get(body.model)
                     if spec is None:
-                        raise HTTPException(400, "所选模型不可用，请核对模型配置与凭证")
+                        raise HTTPException(400, "所选模型已不在会话模型列表中，请重新选择")
+                    judge = candidates.get(body.judge_model) if body.judge_model else spec
+                    if judge is None:
+                        raise HTTPException(400, "评分模型已不在会话模型列表中，请重新选择")
+                    try:
+                        api_key_for(spec)
+                    except (ConfigError, OSError, ValueError):
+                        raise HTTPException(400, "所选模型的推理凭证不可用，请核对模型设置") from None
+                    try:
+                        api_key_for(judge)
+                    except (ConfigError, OSError, ValueError):
+                        raise HTTPException(400, "评分模型的凭证不可用，请核对模型设置") from None
                     if body.token_limit < spec.context_window:
                         raise HTTPException(400, f"Token 额度至少要覆盖一次请求预留（{spec.context_window}）")
                     if max(body.max_requests, body.token_limit, body.timeout) > 2**53 - 1:
@@ -392,7 +626,16 @@ def evaluation_router(*, cwd: Path, token: str, origins: set[str]) -> APIRouter:
                     receipt = {
                         "run_id": run_id, "request": parameters,
                         "created_at": datetime.now(UTC).isoformat(),
+                        # 百炼候选可能只存在于内存；固定本次配置，仅包含凭证变量名。
+                        "model_spec": asdict(spec),
+                        "judge_spec": asdict(judge),
                     }
+                    pricing = dev001_trial.configured_price(spec)
+                    judge_pricing = dev001_trial.configured_price(judge)
+                    if pricing is not None:
+                        receipt["pricing"] = pricing
+                    if judge_pricing is not None:
+                        receipt["judge_pricing"] = judge_pricing
                     dev001_trial.save(directory / "request.json", receipt)
                     command = [
                         sys.executable, "-B", "-X", "utf8", "-m", "mo_harness.evaluation.dev001_trial",
@@ -405,6 +648,7 @@ def evaluation_router(*, cwd: Path, token: str, origins: set[str]) -> APIRouter:
                     except OSError as error:
                         dev001_trial.save(directory / "launcher-result.json", {
                             "exit_code": 1, "error_type": type(error).__name__,
+                            "completed_at": datetime.now(UTC).isoformat(),
                         })
             except (OSError, RuntimeError) as error:
                 raise HTTPException(503, "无法确认试验启动，请保留提交键后重试") from error

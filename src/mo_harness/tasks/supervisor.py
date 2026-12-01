@@ -14,6 +14,7 @@ from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 
 from mo_harness.storage.database import Database
+from mo_harness.storage.diagnostics import observe_process
 from mo_harness.storage.workflow_store import pairing
 from mo_harness.storage.jsonl_io import _locked
 from mo_harness.storage.managed_child_store import mark_review_children_unknown
@@ -336,23 +337,19 @@ def main(argv=None):
     database = Database(args.db.expanduser().resolve())
 
     try:
-        output = (
-            start(database, args)
-            if args.command == "start"
-            else run(database, args)
-        )
-        if args.command == "run":
-            # 全部子进程及执行锁已经收尾。投递失败只留待补投，不改变任务退出结论。
-            TaskService(database).sync_finished_log(args.session, args.task_id)
-        print(json.dumps(output, ensure_ascii=False, indent=2))
         if args.command == "start":
-            return 0
-        return (
-            0
-            if output["worker_returncode"] == 0
-            and output["task_status"] in {"paused", "succeeded", "cancelled"}
-            else 1
-        )
+            output = start(database, args)
+            code = 0
+        else:
+            # 全部子进程及执行锁已经收尾。投递失败只留待补投，不改变任务退出结论。
+            with observe_process(database.path, "supervisor") as observation:
+                output = run(database, args)
+                TaskService(database).sync_finished_log(args.session, args.task_id)
+                ok = output["worker_returncode"] == 0 and output["task_status"] in {"paused", "succeeded", "cancelled"}
+                code = 0 if ok else 1
+                observation.finish("exited" if ok else "failed", code)
+        print(json.dumps(output, ensure_ascii=False, indent=2))
+        return code
     except KeyboardInterrupt:
         return 130
     except Exception as error:

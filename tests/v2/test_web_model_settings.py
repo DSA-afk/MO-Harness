@@ -50,8 +50,10 @@ def test_saved_connection_is_private_persistent_and_used_by_next_request(configu
     current = call(app)
     assert current["ok"] and current["has_api_key"] and "api_key" not in current and not current["applied"]
     response = call(app, "save", version=current["version"], model_id="configured-model",
-                    base_url="https://new.invalid/v1/", api_key="new-fixture-secret-only")
+                    base_url="https://new.invalid/v1/", api_key="new-fixture-secret-only",
+                    image_input="enabled")
     assert response["ok"] and "new-fixture-secret-only" not in json.dumps(response)
+    assert response["image_input"] == "enabled"
     assert session.model.id == "configured-model" and session.model.base_url == "https://new.invalid/v1"
     assert session.model.extra_body == {"max_tokens": 4096}
     raw = (home / "web-models.json").read_text(encoding="utf-8")
@@ -59,6 +61,7 @@ def test_saved_connection_is_private_persistent_and_used_by_next_request(configu
     assert "context_window" not in json.loads(raw)["models"][session.model.id]
     reloaded = config.load_models()[session.model.id]
     assert reloaded == session.model
+    assert reloaded.accepts_images
     assert config.load_settings().default_model == session.model.id
     assert config.api_key_for(reloaded, config.load_secrets()) == "new-fixture-secret-only"
     # 验证真正构造的 HTTP 地址、模型正文和 Authorization，不只核对内部属性。

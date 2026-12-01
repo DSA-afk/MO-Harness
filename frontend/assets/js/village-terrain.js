@@ -1,8 +1,10 @@
+import { canvasAlpha, canvasColor } from "./theme-tokens.js";
+
 const slopes = [
-  { y: .095, relief: .105, colors: ["#36394b", "#212838"], edge: "rgba(168,159,184,.40)" },
-  { y: .285, relief: .107, colors: ["#2c3b47", "#16242d"], edge: "rgba(133,160,171,.35)" },
-  { y: .515, relief: .105, colors: ["#263c37", "#172b28"], edge: "rgba(130,159,142,.32)" },
-  { y: .735, relief: .092, colors: ["#28392f", "#0d181b"], edge: "rgba(140,163,123,.29)" },
+  { y: .095, relief: .105, edge: .40 },
+  { y: .285, relief: .107, edge: .35 },
+  { y: .515, relief: .105, edge: .32 },
+  { y: .735, relief: .092, edge: .29 },
 ];
 const ink = (n) => {
   const x = Math.sin(n * 127.1 + 7.17) * 43758.5453;
@@ -65,9 +67,9 @@ function ribbon(ctx, tile, width, height, layer, river) {
     ctx.lineTo(x + w, y);
   }
   ctx.closePath();
-  ctx.fillStyle = river ? "rgba(109,151,163,.23)" : "rgba(171,141,107,.20)";
+  ctx.fillStyle = river ? canvasAlpha("river", .23) : canvasAlpha("path", .20);
   ctx.fill();
-  ctx.strokeStyle = river ? "rgba(160,192,194,.25)" : "rgba(208,181,136,.18)";
+  ctx.strokeStyle = river ? canvasAlpha("water-glint", .25) : canvasAlpha("path-edge", .18);
   ctx.lineWidth = .8;
   ctx.stroke();
   ctx.restore();
@@ -90,7 +92,7 @@ function texture(ctx, tile, width, height, layer) {
     const x = u * width, y = groundY(tile + u, depth) * height;
     const k = unit * (.43 + depth * 1.34) * (.65 + weight * .65);
     ctx.lineWidth = Math.max(.55, .65 * k);
-    ctx.strokeStyle = weight > .47 ? "rgba(174,188,149,.23)" : "rgba(7,16,18,.36)";
+    ctx.strokeStyle = weight > .47 ? canvasAlpha("grass", .23) : canvasAlpha("shadow", .36);
     ctx.beginPath();
     ctx.moveTo(x - 4 * k, y + .7 * k);
     ctx.quadraticCurveTo(x, y - 1.7 * k, x + 5 * k, y);
@@ -123,10 +125,11 @@ export function createTerrain() {
     surface.height = Math.ceil(rasterHeight * density);
     const ctx = surface.getContext("2d");
     ctx.scale(surface.width / width, surface.height / rasterHeight);
-    const { colors, y, edge } = slopes[layer];
+    const { y, edge } = slopes[layer];
+    const token = `ground-${layer + 1}`;
     const gradient = ctx.createLinearGradient(0, (y - .1) * rasterHeight, 0, (y + .51) * rasterHeight);
-    gradient.addColorStop(0, colors[0]);
-    gradient.addColorStop(1, colors[1]);
+    gradient.addColorStop(0, canvasColor(token));
+    gradient.addColorStop(1, canvasColor(`${token}-base`));
     contour(ctx, tile, width, rasterHeight, layer, true);
     ctx.fillStyle = gradient;
     ctx.fill();
@@ -134,7 +137,7 @@ export function createTerrain() {
     ribbon(ctx, tile, width, rasterHeight, layer, false);
     texture(ctx, tile, width, rasterHeight, layer);
     contour(ctx, tile, width, rasterHeight, layer, false);
-    ctx.strokeStyle = edge;
+    ctx.strokeStyle = canvasAlpha(`${token}-edge`, edge);
     ctx.lineWidth = 1.05;
     ctx.stroke();
     tiles.set(key, surface);
@@ -145,6 +148,7 @@ export function createTerrain() {
   const top = (view, layer) => view.top + view.lookY * (.19 + .18 * layer);
 
   return {
+    clearCache() { tiles.clear(); },
     resize(w, h, pixelRatio) {
       width = w;
       height = h;

@@ -1,6 +1,8 @@
 import { token } from "./access.js";
+import { renderMessageImages } from "./chat-images.js";
 import { $, el, outlineIcon } from "./dom.js";
 import { renderMarkdown } from "./markdown.js";
+import { jumpToMessage } from "./message-index.js";
 import { conversation } from "./session-state.js";
 import { settleToolActivity } from "./tools.js";
 
@@ -32,6 +34,7 @@ function restoreChatErrors() {
 }
 
 function commandOutput(e) {
+  settleReplyInk();
   mainChat.current = null;
   // 只收敛短设置回执，保留原命令/结果原文；错误直接显示，长输出沿用原展示。
   if (!/^\/(model|mode)\s+\S/.test(e.command) || String(e.text).length > 300 || String(e.text).split("\n").length > 3) {
@@ -43,11 +46,15 @@ function commandOutput(e) {
 }
 
 // 新用户消息打断当前助手文本和推理块，后续增量创建新的容器。
-function userMessage(text, view = mainChat, timing = null) {
+function userMessage(text, view = mainChat, timing = null, images = []) {
   finishChatTask(view);
   view.current = null; view.reasoning = null; view.task = null; view.toolBatch = null;
   view.timing = makeReplyTiming(timing);
-  add(el("div", "u", text), view); ensureChatTask(view);
+  // 同一条提问的文字与图片共用消息节点，回复回跳仍指向这个问题。
+  const question = el("div", "u", text);
+  renderMessageImages(question, images);
+  add(question, view);
+  ensureChatTask(view).question = question;
 }
 // 一个用户任务有独立的思考入口与时钟；注释节点固定任务开头，不占据可见布局。
 function ensureChatTask(view) {
@@ -67,6 +74,7 @@ function continueChatTask(view) {
 }
 function finishChatTask(view) {
   const task = view.task; if (!task) return;
+  settleReplyInk(view);
   settleToolActivity(view, task.timing?.reason === "cancelled" ? "已停止" : "已结束", task);
   if (!task.ended) {
     task.ended = true;
@@ -84,8 +92,13 @@ function finishChatTask(view) {
   }
 }
 
+// 工具、审批、出错或收尾后结束正文提示，下一次真实增量才恢复。
+function settleReplyInk(view = mainChat) {
+  view.task?.lastReply?.classList.remove("reply-receiving");
+}
+
 // 累积原始正文后重新渲染安全 Markdown，用户原本位于底部时才滚动跟随。
-function assistantText(text, view = mainChat) {
+function assistantText(text, view = mainChat, live = false) {
   if (!text) return;
   const task = continueChatTask(view); view.toolBatch = null;
   if (!view.current) {
@@ -104,12 +117,25 @@ function assistantText(text, view = mainChat) {
       row.classList.add("copy-feedback"); clearTimeout(row.copyFeedbackTimer);
       row.copyFeedbackTimer = setTimeout(() => { feedback.textContent = ""; row.classList.remove("copy-feedback"); }, 2200);
     };
-    actions.append(copy); row.append(body, actions);
+    actions.append(copy);
+    if (view === mainChat && task.question) {
+      const origin = el("button", "reply-copy reply-origin"); origin.type = "button";
+      origin.setAttribute("aria-label", "返回本轮提问"); origin.title = "返回本轮提问";
+      origin.append(outlineIcon("m9 6-5 5 5 5M4 11h12a4 4 0 0 1 4 4v3"));
+      origin.onclick = () => jumpToMessage(task.question, true);
+      actions.append(origin); row.classList.add("has-origin");
+    }
+    if (live) {
+      const ink = outlineIcon("M9 8V6a3 3 0 0 1 6 0v2M7 8h10l-1 10H8zM7 19h10m-5-8v4");
+      ink.classList.add("reply-ink"); row.append(ink);
+    }
+    row.append(body, actions);
     const previous = task.lastReply; task.lastReply = row; row.taskRecord = task;
     if (previous) renderReplyTiming(previous);
     view.current = add(row, view); view.current.dataset.raw = "";
   }
   view.current.dataset.raw += text;
+  if (live) view.current.classList.add("reply-receiving");
   const stick = atBottom(view), scrollTop = view.log.scrollTop;
   renderMarkdown(view.current.querySelector(".assistant-body"), view.current.dataset.raw); renderReplyTiming(view.current);
   // 原本在底部才跟随新内容；手动阅读上文时保留位置，主／子会话使用相同规则。
@@ -167,6 +193,7 @@ function reasoningText(text, view = mainChat) {
 }
 
 function note(level, text, view = mainChat, remember = true) {
+  settleReplyInk(view);
   view.current = null; view.toolBatch = null;
   if (remember && view === mainChat && level === "error" && $("log").querySelector(".u")) {
     const saved = chatErrors.get(conversation.id) || [];
@@ -198,4 +225,5 @@ export {
   add, assistantText, atBottom, chatErrors, commandOutput, continueChatTask,
   ensureChatTask, finishChatTask, mainChat, makeReplyTiming, note, persistChatErrors,
   reasoningText, renderReplyTiming, restoreChatErrors, updateReplyTiming, userMessage,
+  settleReplyInk,
 };

@@ -146,6 +146,28 @@ def test_to_openai_preserves_order_merges_users_and_optionally_echoes_reasoning(
     assert "reasoning_content" not in without_reasoning[0]
 
 
+def test_to_openai_keeps_images_and_text_order_after_tool_results():
+    url = "data:image/png;base64,aW1hZ2U="
+    converted = messages.to_openai("", [
+        messages.Message("assistant", [messages.tool_use_block("Read", {}, "call_1")]),
+        messages.Message("user", [
+            messages.text_block("问题"),
+            {"type": "image", "data_url": url},
+            messages.tool_result_block("call_1", "工具结果"),
+        ]),
+        messages.Message("user", "补充说明"),
+    ])
+
+    assert converted[1:] == [
+        {"role": "tool", "tool_call_id": "call_1", "content": "工具结果"},
+        {"role": "user", "content": [
+            messages.text_block("问题"),
+            {"type": "image_url", "image_url": {"url": url}},
+            messages.text_block("补充说明"),
+        ]},
+    ]
+
+
 def test_tools_to_openai_maps_internal_schema():
     specs = [
         {

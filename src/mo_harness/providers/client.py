@@ -105,9 +105,20 @@ class OpenAICompatProvider:
                 client.stream("POST", url, headers=headers, json=body) as response,
             ):
                 if response.status_code != 200:
-                    detail = (await response.aread()).decode("utf-8", errors="replace")[
-                        :600
-                    ]
+                    # 服务商可能在错误正文中回显请求。图片数据只用于模型输入，
+                    # 含图片时保留 HTTP 状态及重试信息，不把回显写入聊天或诊断。
+                    has_images = any(
+                        isinstance(part, dict) and part.get("type") == "image_url"
+                        for message in body["messages"]
+                        if isinstance(message, dict)
+                        and message.get("role") == "user"
+                        and isinstance(message.get("content"), list)
+                        for part in message["content"]
+                    )
+                    if has_images:
+                        detail = "图像请求失败，请检查模型连接和图片输入限制"
+                    else:
+                        detail = (await response.aread()).decode("utf-8", errors="replace")[:600]
                     raise ProviderError(
                         f"{spec.id}: HTTP {response.status_code}: "
                         f"{detail.replace(key, '<key>')}",

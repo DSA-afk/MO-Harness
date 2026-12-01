@@ -121,7 +121,7 @@ const {chromium} = require(process.env.MO_TEST_PLAYWRIGHT_PACKAGE);
    if (await input.inputValue()!=='窗口验收 24' || taskWrites.length)
      throw Error('切换模式应保留正文，只在提交时创建任务');
    await page.locator('#bg-draft-editor > summary').click();
-   await page.getByText('使用多项验收条件',{exact:true}).click();
+   await page.getByText('高级（JSON）',{exact:true}).click();
    await page.locator('#bg-acceptance').fill(JSON.stringify({checks:[
      {id:'window-fields',kind:'json',path:'window.json',fields:['verified']},
      {id:'extra-file',kind:'file',path:'optional.json',required:false}]}));
@@ -146,7 +146,6 @@ const {chromium} = require(process.env.MO_TEST_PLAYWRIGHT_PACKAGE);
    await task.check();
    await page.getByRole('button',{name:'允许本次',exact:true}).click();
    await page.waitForFunction(()=>document.querySelector('#bg-status').textContent==='任务已验收');
-   await page.getByRole('button',{name:'查看文件与回退点'}).click();
    await page.getByRole('button',{name:/预览 /}).click();
    await page.getByText('window.json · 可回退',{exact:false}).waitFor();
    await page.getByText('查看逐项验收结果',{exact:true}).click();
@@ -192,7 +191,11 @@ const {chromium} = require(process.env.MO_TEST_PLAYWRIGHT_PACKAGE);
                 window.evaluate_js("document.querySelector('#nav-new').click()")
                 window.evaluate_js("document.querySelector('#entry-task').click()")
                 until("document.querySelector('#background-run').dataset.ready==='ready'")
-                window.evaluate_js("document.querySelector('#bg-history').click()")
+                window.evaluate_js("""(() => {
+                    const draft = document.querySelector('#background-run').dataset.mode === 'draft';
+                    if (!draft) document.querySelector('#bg-more-panel').open = true;
+                    document.querySelector(draft ? '#bg-history' : '#bg-history-more').click();
+                })()""")
                 until("document.querySelector('#bg-history-list').innerText.includes('窗口验收 24')")
                 window.evaluate_js("[...document.querySelectorAll('#bg-history-list button')].find(b=>b.textContent.includes('窗口验收 24')).click()")
                 until("document.querySelector('#bg-status').textContent==='任务已验收'")

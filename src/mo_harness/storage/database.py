@@ -15,6 +15,7 @@ from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
+from mo_harness.storage.diagnostics import record_sqlite_write
 from mo_harness.storage.jsonl_io import JsonlWriteError, _locked
 from mo_harness.storage.migrations import (
     Migration as Migration,
@@ -268,8 +269,33 @@ class Database:
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
         """执行短写事务；调用方只提交业务 SQL，不自行结束事务。"""
+        started = time.monotonic()
+        begin = commit = 0.0
+        try:
+            with self._connection("rw") as connection:
+                boundary = time.monotonic()
+                try:
+                    connection.execute("BEGIN IMMEDIATE")
+                finally:
+                    begin = time.monotonic() - boundary
+                _require_current(connection)
+                yield connection
+                boundary = time.monotonic()
+                try:
+                    connection.execute("COMMIT")
+                finally:
+                    commit = time.monotonic() - boundary
+        except (sqlite3.Error, DatabaseError) as error:
+            # 业务拒绝和主动取消各自按原异常处理，不计为 SQLite 故障。
+            code = getattr(error, "sqlite_errorname", None) or type(error).__name__
+            record_sqlite_write(self.path, time.monotonic() - started, begin, commit, code)
+            raise
+        else:
+            record_sqlite_write(self.path, time.monotonic() - started, begin, commit, None)
+
+    def check_writable(self) -> None:
+        """核对当前可取得写锁，不提交业务数据，也不计为业务写入。"""
         with self._connection("rw") as connection:
-            connection.execute("BEGIN IMMEDIATE")
             _require_current(connection)
-            yield connection
-            connection.execute("COMMIT")
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute("ROLLBACK")

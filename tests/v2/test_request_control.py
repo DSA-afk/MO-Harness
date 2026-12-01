@@ -125,6 +125,56 @@ def test_summary_failure_keeps_pairs_and_rejects_oversize_goal(tmp_path):
     assert ended.reason == "error" and "无法容纳" in ended.text and not resumed.provider.requests
 
 
+def test_image_only_turn_retains_origin_through_transcript_and_follow_up(tmp_path):
+    url = "data:image/png;base64," + "A" * 24_000
+    provider = ScriptedProvider([chunks_for("收到图片")])
+    session = make_session(tmp_path, provider, window=24_000, soft=20_000)
+    session.model.supports_images = True
+    seen = []
+    session.bus.subscribe(seen.append)
+
+    assert asyncio.run(session.send("", images=(url,))).reason == "done"
+    started = next(event for event in seen if isinstance(event, events.TurnStarted))
+    assert started.prompt == "请查看所附图片。" and started.images == (url,)
+    saved = load_messages(session.transcript.path)
+    assert saved == session.messages
+    assert saved[0].blocks()[1] == {"type": "image", "data_url": url}
+    assert provider.requests[0]["messages"][1]["content"][1] == {
+        "type": "image_url", "image_url": {"url": url},
+    }
+
+    follow_up = ScriptedProvider([chunks_for("继续解读")])
+    resumed = make_session(tmp_path, follow_up, window=24_000, soft=20_000,
+                           resume_from=session.transcript.path)
+    resumed.model.supports_images = True
+    assert asyncio.run(resumed.send("再看一次")).reason == "done"
+    assert follow_up.requests[0]["messages"][1] == provider.requests[0]["messages"][1]
+
+    # 切换到纯文本模型后手动压缩也必须保留历史，不能抛异常或发出请求。
+    history = list(resumed.messages)
+    resumed.model.supports_images = False
+    assert asyncio.run(resumed.compact()) == ""
+    assert resumed.messages == history and len(follow_up.requests) == 1
+
+
+def test_image_request_preflight_rejects_unsupported_model_and_payload_limit(monkeypatch):
+    url = "data:image/png;base64," + "A" * 24_000
+    history = [Message("user", [{"type": "image", "data_url": url}])]
+    model = ModelSpec("test", "https://test.invalid", "DUMMY", supports_images=False)
+    with pytest.raises(ProviderError) as unsupported:
+        policy.request_size(model, "", history, [])
+    assert unsupported.value.error_code == "image_input_unsupported"
+
+    model.supports_images = True
+    monkeypatch.setattr(policy, "MAX_INLINE_IMAGE_BYTES", 20_000)
+    size = policy.request_size(model, "", history, [])
+    assert size.estimate < len(url) and size.inline_image_bytes == len(url)
+    assert not size.fits
+    with pytest.raises(ProviderError) as oversized:
+        size.require_fit()
+    assert oversized.value.error_code == "image_payload_limit"
+
+
 def test_circuit_opens_limits_half_open_then_recovers_and_backoff_cancels(tmp_path, monkeypatch):
     model = ModelSpec("circuit-fixture", "https://circuit.invalid", "KEY")
     reports = []
